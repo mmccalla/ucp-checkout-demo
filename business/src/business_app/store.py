@@ -68,10 +68,41 @@ def purge_old_keys(transactions: str) -> int:
         cur = con.execute(
             "DELETE FROM idempotency_records WHERE created_at < ?", (cutoff.isoformat(),)
         )
+        con.execute(_CLAIM_SQL)
+        con.execute(
+            "DELETE FROM ucp_demo_idempotency_claim WHERE created_at < ?", (cutoff.isoformat(),)
+        )
         con.commit()
         return cur.rowcount
     except sqlite3.Error:
         return 0
+    finally:
+        con.close()
+
+
+# F09 (signatures.md "Idempotency Key Requirements"): what the first request of a key was. The key
+# here is the scoped key of the gate (platform, operation type and Idempotency-Key).
+_CLAIM_SQL = (
+    "CREATE TABLE IF NOT EXISTS ucp_demo_idempotency_claim (key TEXT PRIMARY KEY, "
+    "path TEXT NOT NULL, body_sha256 TEXT NOT NULL, created_at TEXT NOT NULL)"
+)
+
+
+def claim_key(transactions: str, key: str, path: str, body_sha256: str) -> bool:
+    """Bind the key to this request. Return False if the key is bound to a different request."""
+    now = datetime.datetime.now(datetime.UTC).isoformat()
+    con = _connect(transactions)
+    try:
+        con.execute(_CLAIM_SQL)
+        con.execute(
+            "INSERT OR IGNORE INTO ucp_demo_idempotency_claim VALUES (?, ?, ?, ?)",
+            (key, path, body_sha256, now),
+        )
+        con.commit()
+        row = con.execute(
+            "SELECT path, body_sha256 FROM ucp_demo_idempotency_claim WHERE key = ?", (key,)
+        ).fetchone()
+        return tuple(row) == (path, body_sha256)
     finally:
         con.close()
 

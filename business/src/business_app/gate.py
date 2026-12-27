@@ -11,6 +11,8 @@ The gate runs for each `/checkout-sessions` request, in this order:
    pinned codes. Enforcement follows `--require_signatures` (default on, patch P3).
 5. `Idempotency-Key` on POST and PUT (T-31, AC-48): HTTP 400 `error_response`.
 6. Idempotency store probe (AC-47): 503 `Retry-After`.
+   The key belongs to one platform and one operation type. The SHA-256 of the raw body must be
+   the same for the same key. Else HTTP 409 (F09, signatures.md "Idempotency Key Requirements").
 7. Body validation against the composed schema (AC-89, AC-94, AC-104): HTTP 400
    `error_response` with code `invalid_request`. Unknown root fields pass and are logged
    (AC-38, T-86).
@@ -43,6 +45,7 @@ its `Request-Id` (AC-100). The row has no header value and no body.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -139,6 +142,7 @@ class Gate:
             events.write(row)
             await early(scope, _replay(body), send)
             return
+        raw_body = body  # the signed bytes, before a change of the card brand
         if m.re is CHECKOUT and m.group("rest") == "/complete" and scope["method"] == "POST":
             fixed = self._check_instruments(body, row, headers)
             if isinstance(fixed, Response):
@@ -148,7 +152,16 @@ class Gate:
                 await fixed(scope, _replay(body), send)
                 return
             body = fixed
-        key = headers.get("idempotency-key")
+        key = _scoped_key(scope["method"], m, headers)
+        if key:
+            conflict = await self._claim_key(key, scope["path"], raw_body)
+            if conflict is not None:
+                row["status"] = conflict.status_code
+                row["code"] = _code_of(conflict)
+                events.write(row)
+                await conflict(scope, _replay(body), send)
+                return
+            scope = {**scope, "headers": _with_key(scope["headers"], key)}
         replay = bool(key) and store.has_key(self.cfg.transactions_db, key or "")
         if key:  # AC-42: the server span says if the key had a stored response
             telemetry.set_attribute("ucp.idempotency.replayed", replay)
@@ -270,6 +283,22 @@ class Gate:
         except ValueError:
             return None
         return data if isinstance(data, dict) else None
+
+    async def _claim_key(self, key: str, path: str, raw_body: bytes) -> Response | None:
+        """F09: the first request of a key sets its path and its body. Fail closed (HTTP 503)."""
+        digest = hashlib.sha256(raw_body).hexdigest()
+        try:
+            same = await asyncio.to_thread(
+                store.claim_key, self.cfg.transactions_db, key, path, digest
+            )
+        except sqlite3.Error as e:
+            log.error("idempotency key not saved: %s", type(e).__name__)
+            return errors.protocol(503, "store_unavailable", "The store is busy.", retry_after=1)
+        if same:
+            return None
+        return errors.protocol(
+            409, "idempotency_conflict", "The Idempotency-Key is used for a different request."
+        )
 
     async def _record_checkout_owner(
         self, buffered: list[Message], headers: dict[str, str]
@@ -516,6 +545,22 @@ class Gate:
             return f"invalid {code} (enforcement off)"
         scope.setdefault("state", {})["ucp_signature_checked"] = True
         return f"verified keyid={kid}"
+
+
+def _scoped_key(method: str, m: re.Match[str], headers: dict[str, str]) -> str | None:
+    """F09: one key space for each platform and each operation type."""
+    key = headers.get("idempotency-key")
+    if not key or m.re is not CHECKOUT or method not in ("POST", "PUT"):
+        return None
+    operation = method + (m.group("rest") or "")
+    scope = json.dumps([_platform(headers), operation, key])
+    return hashlib.sha256(scope.encode()).hexdigest()
+
+
+def _with_key(headers: list[tuple[bytes, bytes]], key: str) -> list[tuple[bytes, bytes]]:
+    """The sample stores its result with the scoped key. The gate has checked the signature."""
+    rest = [(k, v) for k, v in headers if k.lower() != b"idempotency-key"]
+    return [*rest, (b"idempotency-key", key.encode())]
 
 
 def _platform(headers: dict[str, str]) -> str:
