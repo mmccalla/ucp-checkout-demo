@@ -13,8 +13,8 @@ S4 = ["G1", "G2", "G3", "G4", "G6", "G7"]
 S5 = ["G1", "G2", "G3", "G4", "G6", "G7"]
 # S6: G8 (latency, AC-117) and the readiness check (AC-58) pass, so G8 is in the list.
 S6 = ["G1", "G2", "G3", "G4", "G6", "G7", "G8"]
-# S7 (catalog, branch s7): same gates. G3 and G4 also run tests/s7.
-S7 = ["G1", "G2", "G3", "G4", "G6", "G7", "G8"]
+# S7 (catalog): G3 and G4 also run tests/s7. G5 passes since 27 Dec 2026, so G5 is in the list.
+S7 = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]
 
 # G3: unit and component tests. G4: contract and live tests (the layout must run).
 [pytest_paths.G3]

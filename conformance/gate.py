@@ -241,6 +241,35 @@ def _wait_ready(url: str, seconds: float) -> bool:
     return False
 
 
+def business_env(data: pathlib.Path, secret: str) -> dict[str, str]:
+    """The environment of the Business in G5. The caller has checked the namespace."""
+    env = dict(os.environ)
+    env.update(
+        MODE="ci",
+        BUSINESS_DATA_DIR=str(data),
+        BUSINESS_REQUIRE_SIGNATURES="false",  # T-04: off only in G5
+        BUSINESS_ORIGIN=f"http://127.0.0.1:{PORT}",
+        # T-114 option (a): the one http suite profile URL. The Business checks again that it
+        # runs in a namespace with only `lo`. If not, the seam is off.
+        BUSINESS_CI_SUITE_PROFILE_HTTP="1",
+        BUSINESS_CI_SUITE_PROFILE_PORT=str(SUITE_AGENT_PORT),
+        BUSINESS_CI_SUITE_WEBHOOK_HTTP="1",  # T-115: the one suite webhook URL
+        BUSINESS_CI_SUITE_WEBHOOK_PORT=str(SUITE_WEBHOOK_PORT),
+        # The `UCP-Agent` of a webhook must be an HTTPS URL (signatures.md 622 to 625). Inside
+        # the namespace the Business serves plain http, so the demo profile URL is given.
+        BUSINESS_WEBHOOK_PROFILE_URL="https://localhost:9443/.well-known/ucp",
+        BUSINESS_CI_NETNS="1",  # set only after `loopback_problems` was empty
+        SIMULATION_SECRET=secret,
+        UCP_TRACING="0",
+        # A simulated event of one test must not reach the webhook receiver of the next test.
+        # The suite starts its own events with `/testing/simulate-shipping`.
+        BUSINESS_SIMULATE_ORDER_EVENTS="false",
+        PYTHONPATH=os.pathsep.join([str(ROOT / "business" / "src"), str(ROOT / "libs")]),
+    )
+    env.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+    return env
+
+
 def run_inner(
     pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path, suite_python: pathlib.Path
 ) -> int:
@@ -278,27 +307,7 @@ def run_inner(
         check=True,
         capture_output=True,
     )
-    env = dict(os.environ)
-    env.update(
-        MODE="ci",
-        BUSINESS_DATA_DIR=str(data),
-        BUSINESS_REQUIRE_SIGNATURES="false",  # T-04: off only in G5
-        BUSINESS_ORIGIN=f"http://127.0.0.1:{PORT}",
-        # T-114 option (a): the one http suite profile URL. The Business checks again that it
-        # runs in a namespace with only `lo`. If not, the seam is off.
-        BUSINESS_CI_SUITE_PROFILE_HTTP="1",
-        BUSINESS_CI_SUITE_PROFILE_PORT=str(SUITE_AGENT_PORT),
-        BUSINESS_CI_SUITE_WEBHOOK_HTTP="1",  # T-115: the one suite webhook URL
-        BUSINESS_CI_SUITE_WEBHOOK_PORT=str(SUITE_WEBHOOK_PORT),
-        # The `UCP-Agent` of a webhook must be an HTTPS URL (signatures.md 622 to 625). Inside
-        # the namespace the Business serves plain http, so the demo profile URL is given.
-        BUSINESS_WEBHOOK_PROFILE_URL="https://localhost:9443/.well-known/ucp",
-        BUSINESS_CI_NETNS="1",  # set only after `loopback_problems` was empty (above)
-        SIMULATION_SECRET=secret,
-        UCP_TRACING="0",
-        PYTHONPATH=os.pathsep.join([str(ROOT / "business" / "src"), str(ROOT / "libs")]),
-    )
-    env.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+    env = business_env(data, secret)
     log = (report_dir / "business.log").open("w")
     biz = subprocess.Popen(
         [
