@@ -901,14 +901,18 @@ sub(
 # ---------------------------------------------------------------- P21 (F06)
 # P21: no address book. The sample saved each address under the email address of the buyer. Then
 # it showed these addresses to each platform that sent the same email address.
-sub("services/checkout_service.py", """      # Fetch customer addresses if buyer is known
+sub(
+    "services/checkout_service.py",
+    """      # Fetch customer addresses if buyer is known
       customer_addresses = []
       if existing.buyer and existing.buyer.email:
         customer_addresses = await db.get_customer_addresses(
           self.transactions_session, existing.buyer.email
         )
 
-""", "")
+""",
+    "",
+)
 sub(
     "services/checkout_service.py",
     """                # Persist addresses for known customers
@@ -932,7 +936,9 @@ sub(
                 dest_data["id"] = dest_data.get("id") or str(uuid.uuid4())
 """,
 )
-sub("services/checkout_service.py", """            elif customer_addresses:
+sub(
+    "services/checkout_service.py",
+    """            elif customer_addresses:
               for addr in customer_addresses:
                 resp_destinations.append(
                   ShippingDestinationResponse(
@@ -945,7 +951,9 @@ sub("services/checkout_service.py", """            elif customer_addresses:
                   )
                 )
 
-""", "\n")
+""",
+    "\n",
+)
 
 print("patches applied")
 
