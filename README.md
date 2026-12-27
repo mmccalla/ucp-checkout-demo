@@ -117,10 +117,10 @@ A full checkout with the Google Pay TEST sheet needs a person with a Google Acco
 Run the unit tests after you set `UCP_SCHEMA_BIN`:
 
 ```
-uv run --no-sync pytest -q tests/s1/unit tests/s2/unit tests/s3/unit tests/s4/unit tests/s5/unit tests/s6/unit
+uv run --no-sync pytest -q tests/s1/unit tests/s2/unit tests/s3/unit tests/s4/unit tests/s5/unit tests/s6/unit tests/s7/unit tests/integrity
 ```
 
-On the test computer, 331 tests passed in about 27 seconds. Without `UCP_SCHEMA_BIN`, one test fails and one test skips.
+On the test computer, 466 tests passed in about 56 seconds. Without `UCP_SCHEMA_BIN`, one test fails and one test skips.
 
 ## Gates
 
@@ -135,7 +135,7 @@ These items are necessary for the gates:
 tools/gates/run_all.sh .run/gates
 ```
 
-The time for all gates is about 4 minutes on the test computer. The gates are G1 (pins, secrets, lint, types), G2 (schemas), G3 (unit tests), G4 (contract and live tests), G6 (signatures), G7 (browser tests), and G8 (latency and readiness).
+The time for all gates is about 4 minutes on the test computer. The gates are G1 (pins, secrets, lint, types), G2 (schemas), G3 (unit tests), G4 (contract and live tests), G5 (conformance suite), G6 (signatures), G7 (browser tests), and G8 (latency and readiness).
 The list for the current slice is in `tools/gates/gates.toml`.
 The conformance gate G5 (`conformance/gate.py`) runs the pinned suite in its own locked environment (`conformance/uv.lock`). It passes with 6 approved failures and 13 approved skips. The lists and the reasons are in `conformance/`.
 

@@ -128,7 +128,8 @@ def test_t113_the_list_has_six_entries() -> None:
     }
 
 
-def test_t94_the_skip_list_has_seven_entries() -> None:
+def test_the_skip_list_has_the_7_entries_of_t94_and_6_for_the_removed_address_book() -> None:
     skips = gate.read_approved(gate.HERE / "approved-skips.txt")
-    assert len(skips) == 7
+    assert len(skips) == 13
+    assert sum("known_" in x or "test_webhook_order_address_" in x for x in skips) == 6  # F06
     assert "protocol_test.ProtocolTest.test_discovery_urls" in skips
