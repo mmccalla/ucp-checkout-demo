@@ -147,6 +147,39 @@ def order_owner(transactions: str, order_id: str) -> str | None:
         con.close()
 
 
+# F05: a platform reads and changes only the checkouts that it made.
+_CHECKOUT_OWNER_SQL = (
+    "CREATE TABLE IF NOT EXISTS ucp_demo_checkout_owner "
+    "(checkout_id TEXT PRIMARY KEY, profile_url TEXT NOT NULL)"
+)
+
+
+def set_checkout_owner(transactions: str, checkout_id: str, profile_url: str) -> None:
+    """Save the owner. A second call for the same checkout does not change it."""
+    con = _connect(transactions)
+    try:
+        con.execute(_CHECKOUT_OWNER_SQL)
+        con.execute(
+            "INSERT OR IGNORE INTO ucp_demo_checkout_owner VALUES (?, ?)",
+            (checkout_id, profile_url),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def checkout_owner(transactions: str, checkout_id: str) -> str | None:
+    con = _connect(transactions)
+    try:
+        con.execute(_CHECKOUT_OWNER_SQL)
+        row = con.execute(
+            "SELECT profile_url FROM ucp_demo_checkout_owner WHERE checkout_id = ?", (checkout_id,)
+        ).fetchone()
+        return None if row is None else str(row[0])
+    finally:
+        con.close()
+
+
 def order_exists(transactions: str, order_id: str) -> bool:
     con = _connect(transactions)
     try:

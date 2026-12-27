@@ -5,7 +5,11 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from tests.s2.conftest import Pair
+import httpx2
+from platform_app.checkout_client import CheckoutClient
+from ucp_core import jwk
+
+from tests.s2.conftest import BUSINESS, Pair
 
 
 def update_body(
@@ -56,3 +60,18 @@ def stock(pair: Pair, product: str = "demo_tshirt") -> int:
     row = con.execute("SELECT quantity FROM inventory WHERE product_id = ?", (product,)).fetchone()
     con.close()
     return int(row[0])
+
+
+OTHER_PROFILE = "https://other-platform.test/.well-known/ucp"
+
+
+def second_platform(pair: Pair) -> CheckoutClient:
+    """A client with its own profile URL. The test fetcher gives it a valid profile."""
+    return CheckoutClient(
+        BUSINESS,
+        OTHER_PROFILE,
+        key=pair.key,
+        kid=jwk.public_jwk(pair.key)["kid"],
+        transport=httpx2.MockTransport(pair.biz.send),
+        sleep=pair.sleeps.append,
+    )

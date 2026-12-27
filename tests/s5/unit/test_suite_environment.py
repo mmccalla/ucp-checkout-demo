@@ -31,7 +31,7 @@ def test_ensure_suite_env_syncs_the_lock_and_returns_its_python(
         calls.append((cmd, env["UV_PROJECT_ENVIRONMENT"]))
         return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(gate.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     python = gate.ensure_suite_env(tmp_path / "venv")
     assert python == tmp_path / "venv" / "bin" / "python"
     assert calls == [

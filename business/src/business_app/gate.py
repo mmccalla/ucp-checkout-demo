@@ -26,6 +26,10 @@ S4 additions:
 - After a new completed order, the gate records the owner before it sends the response (F13).
   It calls `after_complete` after the response is sent (AC-74, AC-75).
 
+Checkout owner (F05, ADR 0019): the gate saves the platform profile URL of each new checkout
+before it sends the Create response. Each later operation of a different platform gets
+`not_found`, the same answer as for an id that does not exist.
+
 S7 additions: `POST /catalog/search`, `/catalog/lookup` and `/catalog/product` (catalog/rest.md
 lines 64-66). The gate runs steps 1 to 3 and a signature check only if the request has
 signature headers. The catalog operations need `UCP-Agent` and `Request-Id`. They have no
@@ -53,7 +57,7 @@ from ucp_core.constants import GPAY_INSTRUMENT_SCHEMA, UCP_VERSION
 from ucp_core.schema_registry import SchemaRegistry
 
 from . import errors, events, store
-from .platform_profiles import ProfileProblem, Resolver
+from .platform_profiles import PROFILE_RE, ProfileProblem, Resolver
 
 log = logging.getLogger("business.gate")
 Scope = MutableMapping[str, Any]
@@ -66,7 +70,6 @@ Verifier = Callable[[str, str, str, str, dict[str, str], bytes, list[dict[str, A
 CHECKOUT = re.compile(r"^/checkout-sessions(?:/(?P<id>[^/]+)(?P<rest>/[a-z_]+)?)?$")
 ORDER = re.compile(r"^/orders/(?P<id>[^/]+)$")
 CATALOG = re.compile(r"^/catalog/(?:search|lookup|product)$")  # S7 (rest.md:64-66)
-PROFILE_RE = re.compile(r'profile="([^"]+)"')
 MOCK_HANDLER_ID = "mock_payment_handler"  # T-93, T-111
 
 
@@ -151,6 +154,7 @@ class Gate:
             telemetry.set_attribute("ucp.idempotency.replayed", replay)
         status_box: dict[str, int] = {}
         is_complete = m.re is CHECKOUT and m.group("rest") == "/complete"
+        is_create = m.re is CHECKOUT and m.group("id") is None and scope["method"] == "POST"
         pending_get = (
             m.re is CHECKOUT
             and scope["method"] == "GET"
@@ -169,12 +173,22 @@ class Gate:
                     message["headers"] = list(message["headers"]) + [
                         (b"request-id", rid.encode("latin-1"))
                     ]
-            if is_complete or pending_get:
-                buffered.append(message)  # sent below, after the response signature
+            if is_complete or is_create or pending_get:
+                buffered.append(message)  # sent below, after the owner and the signature
                 return
             await send(message)
 
         await self.app(scope, _replay(body), send_wrapper)
+        if is_create:
+            failed = await self._record_checkout_owner(buffered, headers)
+            if failed is not None:
+                row["status"] = failed.status_code
+                row["code"] = _code_of(failed)
+                events.write(row)
+                await failed(scope, _replay(body), send)
+                return
+            for message in buffered:
+                await send(message)
         row["status"] = status_box.get("status")
         if replay and row["status"] is not None and row["status"] < 300:
             row["replayed"] = True  # span attribute ucp.idempotency.replayed=true (AC-42)
@@ -257,17 +271,34 @@ class Gate:
             return None
         return data if isinstance(data, dict) else None
 
+    async def _record_checkout_owner(
+        self, buffered: list[Message], headers: dict[str, str]
+    ) -> Response | None:
+        """Save the platform that made the checkout. A checkout with no owner is not usable.
+
+        Thus a store error gives HTTP 503. The platform sends the same key again, gets the stored
+        checkout and the owner is saved then.
+        """
+        data = _json_object(buffered)
+        if not data.get("id"):
+            return None  # no checkout was made
+        try:
+            await asyncio.to_thread(
+                store.set_checkout_owner,
+                self.cfg.transactions_db,
+                str(data["id"]),
+                _platform(headers),
+            )
+        except sqlite3.Error as e:
+            log.error("checkout owner not saved: %s", type(e).__name__)
+            return errors.protocol(503, "store_unavailable", "The store is busy.", retry_after=1)
+        return None
+
     async def _record_owner(self, buffered: list[Message], headers: dict[str, str]) -> bool:
         """Save the platform that made the order. Return True if this is a new order."""
-        try:
-            data = json.loads(b"".join(x.get("body", b"") for x in buffered))
-        except ValueError:
-            return False
-        if not isinstance(data, dict) or data.get("status") != "completed":
-            return False
+        data = _json_object(buffered)
         order_id = (data.get("order") or {}).get("id")
-        pm = PROFILE_RE.search(headers.get("ucp-agent", ""))
-        if not order_id or not pm:
+        if data.get("status") != "completed" or not order_id:
             return False
         db = self.cfg.transactions_db
         # S6 (G8). The store calls are sync SQLite calls. They run in a thread. On the event loop
@@ -277,7 +308,7 @@ class Gate:
             if await asyncio.to_thread(store.order_owner, db, str(order_id)) is not None:
                 return False  # a second Complete gave the same order: no second event
             await asyncio.to_thread(
-                store.set_order_owner, db, str(order_id), pm.group(1), str(data.get("id"))
+                store.set_order_owner, db, str(order_id), _platform(headers), str(data.get("id"))
             )
         except sqlite3.Error as e:
             # The buyer has paid. The platform must get the response. Get Order then gives
@@ -392,6 +423,9 @@ class Gate:
             return None  # the route validates the body. No Idempotency-Key. No store probe.
         if m.re is ORDER:
             return self._order_access(m, headers, method)
+        denied = self._checkout_access(m.group("id"), headers) if m.group("id") else None
+        if denied is not None:
+            return denied
         if method in ("POST", "PUT") and not headers.get("idempotency-key"):
             return errors.error_response(
                 [
@@ -420,17 +454,29 @@ class Gate:
                     row["unknown_root_fields"] = unknown
         return None
 
+    def _checkout_access(self, checkout_id: str, headers: dict[str, str]) -> Response | None:
+        try:
+            owner = store.checkout_owner(self.cfg.transactions_db, checkout_id)
+        except sqlite3.Error:
+            return errors.protocol(
+                503, "store_unavailable", "The checkout store is not available.", retry_after=2
+            )
+        if owner == _platform(headers):
+            return None
+        return errors.error_response(
+            [errors.message("not_found", "Checkout session not found", "unrecoverable")]
+        )
+
     def _order_access(
         self, m: re.Match[str], headers: dict[str, str], method: str
     ) -> Response | None:
         if method != "GET":
             return None  # the route answers 405
         order_id = m.group("id")
-        pm = PROFILE_RE.search(headers.get("ucp-agent", ""))
         owner = store.order_owner(self.cfg.transactions_db, order_id)
         if owner is None and not store.order_exists(self.cfg.transactions_db, order_id):
             return None  # the route gives not_found
-        if owner is None or pm is None or pm.group(1) != owner:
+        if owner != _platform(headers):
             return errors.error_response(
                 [
                     errors.message(
@@ -470,6 +516,21 @@ class Gate:
             return f"invalid {code} (enforcement off)"
         scope.setdefault("state", {})["ucp_signature_checked"] = True
         return f"verified keyid={kid}"
+
+
+def _platform(headers: dict[str, str]) -> str:
+    """The profile URL of the request. The resolver has accepted it, with the same pattern."""
+    pm = PROFILE_RE.search(headers.get("ucp-agent", ""))
+    return pm.group(1) if pm else ""
+
+
+def _json_object(messages: list[Message]) -> dict[str, Any]:
+    """The JSON object of a buffered response, or an empty one."""
+    try:
+        data = json.loads(b"".join(x.get("body", b"") for x in messages))
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _code_of(resp: Response) -> str | None:
