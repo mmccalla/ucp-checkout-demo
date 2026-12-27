@@ -9,3 +9,10 @@ discount_test.DiscountTest.test_discount_total_is_negative  # discount out of sc
 discount_test.DiscountTest.test_empty_codes_removes_discount  # discount out of scope (section 1.2)
 # The suite skips this test itself: @unittest.skip("Schemas not yet published on remote ucp.dev domain") at protocol_test.py line 101 (suite 016ecbc). T-94 amendment (spec v1.1.9).
 protocol_test.ProtocolTest.test_discovery_urls  # suite's own unconditional skip, needs external network that G5 does not give (T-94 amendment)
+# 6 saved-address tests (F06, accepted on 27 Dec 2026): the Business keeps no address book, so `test_fixtures.json` has no `known_customer`.
+fulfillment_test.FulfillmentTest.test_known_customer_multiple_addresses_selection  # no address book (F06)
+fulfillment_test.FulfillmentTest.test_known_customer_new_address  # no address book (F06)
+fulfillment_test.FulfillmentTest.test_known_customer_one_address  # no address book (F06)
+fulfillment_test.FulfillmentTest.test_known_user_existing_address_reuse  # no address book (F06)
+webhook_test.WebhookTest.test_webhook_order_address_known_customer  # no address book (F06). tests/integrity/test_no_saved_address.py has the webhook address test
+webhook_test.WebhookTest.test_webhook_order_address_new_address  # no address book (F06). tests/integrity/test_no_saved_address.py has the webhook address test

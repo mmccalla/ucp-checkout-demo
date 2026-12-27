@@ -137,7 +137,7 @@ tools/gates/run_all.sh .run/gates
 
 The time for all gates is about 4 minutes on the test computer. The gates are G1 (pins, secrets, lint, types), G2 (schemas), G3 (unit tests), G4 (contract and live tests), G6 (signatures), G7 (browser tests), and G8 (latency and readiness).
 The list for the current slice is in `tools/gates/gates.toml`.
-The conformance gate G5 (`conformance/gate.py`) runs the pinned suite in its own locked environment (`conformance/uv.lock`). It passes with 6 approved failures and 7 approved skips. The lists and the reasons are in `conformance/`.
+The conformance gate G5 (`conformance/gate.py`) runs the pinned suite in its own locked environment (`conformance/uv.lock`). It passes with 6 approved failures and 13 approved skips. The lists and the reasons are in `conformance/`.
 
 ## Jaeger traces
 

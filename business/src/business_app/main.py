@@ -44,7 +44,12 @@ from . import psp_client  # noqa: E402  (needs the vendored modules on sys.path)
 
 LINK_PATHS = {"privacy_policy": "/policies/privacy", "terms_of_service": "/policies/terms"}
 POLICY_TEXT = {
-    "/policies/privacy": ("Privacy policy", "This is a demo shop. It keeps no personal data."),
+    "/policies/privacy": (
+        "Privacy policy",
+        "This is a demo shop. It keeps the name, email address and delivery address of each "
+        "checkout in a local test database. It does not delete them automatically. Do not enter "
+        "real personal data.",
+    ),
     "/policies/terms": ("Terms of service", "This is a demo shop. No order is real."),
 }
 

@@ -898,6 +898,55 @@ sub(
 """,
 )
 
+# ---------------------------------------------------------------- P21 (F06)
+# P21: no address book. The sample saved each address under the email address of the buyer. Then
+# it showed these addresses to each platform that sent the same email address.
+sub("services/checkout_service.py", """      # Fetch customer addresses if buyer is known
+      customer_addresses = []
+      if existing.buyer and existing.buyer.email:
+        customer_addresses = await db.get_customer_addresses(
+          self.transactions_session, existing.buyer.email
+        )
+
+""", "")
+sub(
+    "services/checkout_service.py",
+    """                # Persist addresses for known customers
+                if existing.buyer and existing.buyer.email:
+                  # Save and update ID
+                  saved_id = await db.save_customer_address(
+                    self.transactions_session,
+                    existing.buyer.email,
+                    dest_data,
+                  )
+                  # Adopt the stored key only when the platform supplied no id.
+                  # The row key is internal. Echoing a different id back would
+                  # leave selected_destination_id pointing at no destination,
+                  # which stalls the checkout more quietly than the error this
+                  # change removes.
+                  if not dest_data.get("id"):
+                    dest_data["id"] = saved_id
+
+""",
+    """                # UCP demo patch P21 (F06): no address book. Give an id only.
+                dest_data["id"] = dest_data.get("id") or str(uuid.uuid4())
+""",
+)
+sub("services/checkout_service.py", """            elif customer_addresses:
+              for addr in customer_addresses:
+                resp_destinations.append(
+                  ShippingDestinationResponse(
+                    id=addr.id,
+                    street_address=addr.street_address,
+                    address_locality=addr.city,
+                    address_region=addr.state,  # Map state to region
+                    postal_code=addr.postal_code,
+                    address_country=addr.country,
+                  )
+                )
+
+""", "\n")
+
 print("patches applied")
 
 

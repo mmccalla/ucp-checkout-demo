@@ -38,6 +38,7 @@
 | P18 | `services/checkout_service.py` | Complete makes an order only if the checkout status is `ready_for_complete`. Else the response is HTTP 200 with the checkout and its error messages, with no charge. A checkout with no message gets `missing`, a code that the conformance suite accepts. New method `_answer_without_order`. This replaces the fulfillment and stock checks of P15. | Finding F03. checkout.md "Status" and checkout-rest.md "Business outcomes" at UCP `9c9d6fc`. Tests `tests/integrity/test_complete_rules.py`. ADR 0018. |
 | P19 | `services/checkout_service.py` | The charge is the last step before the order. It comes after the product check and the stock reservation. A payment failure gives the stock back. | Finding F01. Same tests. ADR 0018. |
 | P20 | `services/checkout_service.py` | An Update with a delivery option that is not offered gives HTTP 400 and does not change the checkout. | Finding F04. The samples repository has the same correction (PR 272). Same tests. |
+| P21 | `services/checkout_service.py` | An Update does not save an address for an email address and does not show a saved one. A destination with no `id` gets a new `id`. | Finding F06: an email address gave the address of an earlier buyer to each platform. Tests `tests/integrity/test_no_saved_address.py`. The conformance tests for known customers skip (`conformance/approved-skips.txt`). |
 
 The host app does not mount the sample discovery and MCP routers (P11: they are not in the demo scope).
 
