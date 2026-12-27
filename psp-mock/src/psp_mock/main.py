@@ -4,7 +4,8 @@
 - AC-97 and 02-design 16.3: it does not log, keep or decrypt the token. It checks only that a
   token is present. A charge record has no token and no card data.
 - 02-design 14.1 (T-31): the Business sends the checkout `id` as the idempotency key. After an
-  approved charge, the same checkout id gets the same approval and no second charge. A decline
+  approved charge, the same checkout id gets the same approval and no second charge. The same id
+  with a different amount or currency gets HTTP 409 `idempotency_conflict` (F02). A decline
   does not block a later attempt (AC-35: a retry has a new token).
 - The outcome (`approve` or `decline`) comes from the SC7 outcome selector or CI (T-73, UX Q4):
   `PUT /outcome`. The default is `approve`.
@@ -44,10 +45,15 @@ class Store:
         has_token = isinstance(body.get("token"), str) and bool(body.get("token"))
         if not isinstance(checkout_id, str) or not checkout_id or not has_token:
             return 400, {"status": "error", "code": "invalid_request"}
+        amount = body.get("amount") if isinstance(body.get("amount"), int) else None
+        currency = str(body.get("currency", ""))
         with self.lock:
             self.calls[checkout_id] = self.calls.get(checkout_id, 0) + 1
-            if checkout_id in self.approved:  # one charge for each checkout (T-31)
-                return 200, self.approved[checkout_id] | {"replayed": True}
+            approved = self.approved.get(checkout_id)
+            if approved is not None:  # one charge for each checkout (T-31)
+                if (approved["amount"], approved["currency"]) != (amount, currency):
+                    return 409, {"status": "error", "code": "idempotency_conflict"}
+                return 200, approved | {"replayed": True}
             status = "approved" if self.outcome == "approve" else "declined"
             rec = {
                 "id": f"TEST-auth-{uuid.uuid4()}",
@@ -55,8 +61,8 @@ class Store:
                 "simulated": True,
                 "idempotency_key": checkout_id,
                 "handler_id": str(body.get("handler_id", "")),
-                "amount": body.get("amount") if isinstance(body.get("amount"), int) else None,
-                "currency": str(body.get("currency", "")),
+                "amount": amount,
+                "currency": currency,
                 "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
             }
             if status == "declined":

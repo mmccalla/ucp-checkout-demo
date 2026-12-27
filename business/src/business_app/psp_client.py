@@ -6,6 +6,8 @@ This hook sends the token to the mock PSP on 127.0.0.1 (DM-26) and maps the resu
 - approved: return (the sample makes the order).
 - declined: raise `PaymentFailedError`. The sample sends the T-105 response. The PSP reason
   goes to the log only, never into the response `content`.
+- approved for a different amount or currency, or refused because the checkout has such an
+  approval: HTTP 409 `payment_amount_mismatch`. No order (F02, ADR 0018).
 - PSP not reachable: HTTP 503 `psp_unavailable` with `Retry-After` (T-102). No order.
 
 The hook never logs the token (AC-54, AC-97). The checkout `id` is the PSP idempotency key
@@ -52,9 +54,10 @@ def make_authorizer(
         if token is None:
             token = getattr(credential, "token", None)
         amount, currency = _total(checkout)
+        checkout_id = str(getattr(checkout, "id", ""))
         body = {
             "handler_id": handler_id,
-            "idempotency_key": str(getattr(checkout, "id", "")),
+            "idempotency_key": checkout_id,
             "amount": amount,
             "currency": currency,
             "token": token,
@@ -76,8 +79,18 @@ def make_authorizer(
         log.info(
             "psp result %s charge=%s", status, data.get("id") if isinstance(data, dict) else None
         )
-        if status == "approved":
+        if status == "approved" and (data.get("amount"), data.get("currency")) == (
+            amount,
+            currency,
+        ):
             return
+        if status == "approved" or r.status_code == 409:
+            log.error("psp approval does not match the total checkout=%s", checkout_id)
+            raise UcpError(
+                "The payment approval is not for this total. No order was made.",
+                "payment_amount_mismatch",
+                409,
+            )
         if status == "declined":
             # The PSP reason stays in the log (T-105 item 4: not in `content`).
             log.info("psp decline reason %s", data.get("reason"))
