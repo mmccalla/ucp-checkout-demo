@@ -235,7 +235,7 @@ def make_stack(
         viewport: tuple[int, int] = (1280, 900),
         catalog: bool | str = False,
     ) -> Stack:
-        monkeypatch.setenv("PLATFORM_SPEND_FILE", str(tmp_path / "spend.jsonl"))
+        monkeypatch.setenv("PLATFORM_SPEND_FILE", str(tmp_path / "spend.sqlite"))
         monkeypatch.setenv("PLATFORM_AUDIT_DB", str(tmp_path / "audit.sqlite"))  # AC-55
         monkeypatch.delenv("PLATFORM_ALLOWLIST", raising=False)
         monkeypatch.delenv("BUSINESS_ORIGIN", raising=False)

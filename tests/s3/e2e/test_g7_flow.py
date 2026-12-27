@@ -278,7 +278,7 @@ def test_ac24_daily_limit(make_stack: Callable[..., Stack]) -> None:
     s = make_stack()
     from platform_app.pay.policy import Ledger
 
-    Ledger().add("seed", 9000, "GBP")  # GBP 90.00 spent today
+    Ledger().reserve("seed", 9000, "GBP")  # GBP 90.00 spent today
     open_page(s)
     to_review(s)  # GBP 23.00 (spec example: GBP 20.00; any amount above GBP 10.00 applies)
     expect(s.page.locator("#gate-panel")).to_contain_text("daily limit")

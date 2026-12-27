@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import copy
-import pathlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from platform_app import main as pmain
 from platform_app.checkout_client import Result
 from platform_app.pay import approval
 
@@ -18,18 +16,6 @@ from tests.s4.conftest import ready
 
 Edit = Callable[[dict[str, Any]], None]
 WARNING = {"type": "warning", "code": "age_check", "content": "The courier asks for your age."}
-
-
-@pytest.fixture
-def web(
-    pair: Pair, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[TestClient]:
-    monkeypatch.setenv("PLATFORM_SPEND_FILE", str(tmp_path / "spend.jsonl"))
-    monkeypatch.setenv("PLATFORM_AUDIT_DB", str(tmp_path / "audit.sqlite"))
-    monkeypatch.setenv("PLATFORM_WEBHOOK_DB", str(tmp_path / "webhooks.db"))
-    pmain.set_client(pair.client, pair.timeline)
-    yield TestClient(pmain.app)
-    pmain.set_client(None)
 
 
 def shop_answers(pair: Pair, monkeypatch: pytest.MonkeyPatch, edit: Edit) -> None:

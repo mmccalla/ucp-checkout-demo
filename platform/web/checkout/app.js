@@ -1057,6 +1057,7 @@
     pd = null;
     if (r.status === 409) return screen("Payment already sent", panel("info", "No second payment", `<p>${esc((r.data && r.data.content) || "")}</p>`));
     const data = r.data || {};
+    if (data.outcome === "limit") { recordCalls(data); return renderReview(data); } // F11
     if (data.outcome === "changed") { recordCalls(data); return renderReview(data, S["review.changed"]); }
     // M7 (AC-63): the instrument mapping row comes before the Complete row.
     if (data.m7) addMessage({ kind: "mapping", name: "Mapping: M7 card_payment_instrument", phase: "Acquisition", source: "LOCAL STEP", not_ucp: true, request: data.m7.input, response: { body: data.m7.output }, result: "built" });

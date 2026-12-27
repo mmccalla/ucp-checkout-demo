@@ -414,7 +414,7 @@ def _review(checkout_id: str) -> dict[str, Any]:
         environment=env,
         business_profile_url=business_profile_url(),
         allowlist=allowlist(),
-        spent_today=policy.Ledger().spent_today(),
+        spent_today=policy.Ledger().spent_today(exclude=checkout_id),
     )
     review["gate"] = [{"code": g.code, "text": g.text} for g in reasons]
     if reasons:
@@ -649,6 +649,11 @@ def _pay_now(checkout_id: str, body: dict[str, Any]) -> JSONResponse:
         )
         payment_data = None
         att["instrument"] = {"id": inst.get("id"), "display": inst.get("display")}
+        ledger, approved = policy.Ledger(), entry["audit"]
+        if not ledger.reserve(checkout_id, approved["total_minor"], approved["currency"]):
+            # F11: another payment took the rest of the daily limit after the fresh review.
+            att["final"] = "limit_refused"
+            return JSONResponse({"outcome": "limit"} | _review(checkout_id))
         att["final"] = "transport_error"
         with _pay_lock:
             _pay[checkout_id]["used"] = True
@@ -677,7 +682,6 @@ def _pay_now(checkout_id: str, body: dict[str, Any]) -> JSONResponse:
         att["final"] = str(c.get("status")) if isinstance(c, dict) and c.get("status") else "error"
         m9: dict[str, Any] | None = None
         if res.ok and isinstance(c, dict) and c.get("status") == "completed":
-            policy.Ledger().add(checkout_id, totals_check.total_amount(c), str(c["currency"]))
             m9 = {"result": "approved"}
         elif res.ok and isinstance(c, dict) and _payment_failed(c):
             # T-105 (AC-34, AC-35): no order and no ledger entry. The approval opens again,
@@ -688,6 +692,12 @@ def _pay_now(checkout_id: str, body: dict[str, Any]) -> JSONResponse:
                 declines = _pay[checkout_id]["declines"]
             timeline().event("state", "payment_failed", status_code="payment_failed")
             m9 = {"result": "declined", "declines": declines}
+        if (
+            res.ok
+            and isinstance(c, dict)
+            and c.get("status") in ("ready_for_complete", "incomplete")
+        ):
+            ledger.release(checkout_id)  # F11: the shop answers that there is no order
         # M9 (UX-4.4, section 15.5): the Platform does not see M9. The row tells what the
         # M10 response shows about the simulated processor result.
         return JSONResponse({"outcome": "sent", "m7": m7, "m9": m9} | out)
