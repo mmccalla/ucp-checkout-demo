@@ -73,6 +73,7 @@ Verifier = Callable[[str, str, str, str, dict[str, str], bytes, list[dict[str, A
 CHECKOUT = re.compile(r"^/checkout-sessions(?:/(?P<id>[^/]+)(?P<rest>/[a-z_]+)?)?$")
 ORDER = re.compile(r"^/orders/(?P<id>[^/]+)$")
 CATALOG = re.compile(r"^/catalog/(?:search|lookup|product)$")  # S7 (rest.md:64-66)
+KEY_CODES = {"key_not_found", "signature_invalid"}  # a new key can correct these (F14)
 MOCK_HANDLER_ID = "mock_payment_handler"  # T-93, T-111
 
 
@@ -440,7 +441,17 @@ class Gate:
                 f"Protocol version {version} is not supported. This business supports {UCP_VERSION}.",
             )
         try:
-            row["signature"] = self._verify(scope, headers, body, profile)
+            try:
+                row["signature"] = self._verify(scope, headers, body, profile)
+            except SignatureProblem as e:
+                # F14: the platform can have a new key that is not in the cached profile.
+                fresh = (
+                    cfg.resolver.refresh(headers.get("ucp-agent")) if e.code in KEY_CODES else None
+                )
+                if fresh is None:
+                    raise
+                profile = fresh
+                row["signature"] = self._verify(scope, headers, body, profile)
         except SignatureProblem as e:
             return errors.protocol(e.status, e.code, e.content)
         method = scope["method"]
