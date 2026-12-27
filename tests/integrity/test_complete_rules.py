@@ -46,7 +46,7 @@ def test_a_checkout_with_no_delivery_option_gets_a_missing_message(pair: Pair) -
     c = pair.client.create(create_body()).body
     r = pair.client.complete(c["id"], complete_body(handler_id(c)))
     assert (r.status, r.body["status"]) == (200, "incomplete")
-    assert r.body["messages"][0]["code"] == "missing_fulfillment_info"
+    assert r.body["messages"][0]["code"] == "missing"
     assert r.body["messages"][0]["severity"] == "recoverable"
     assert pair.psp.attempts == []
 

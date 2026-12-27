@@ -471,7 +471,7 @@ sub(
         checkout.messages = [
           MessageError(
             type="error",
-            code="missing_fulfillment_info",
+            code="missing",
             path="$.fulfillment",
             content="Select a delivery address and a delivery option.",
             severity="recoverable",
