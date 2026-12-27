@@ -23,8 +23,8 @@ S4 additions:
 - Complete response signature (AC-64, signatures.md "REST Response Signing"): with
   enforcement on, the gate signs the Complete response with `@status`. With enforcement off,
   the response is not signed.
-- After a new completed order, the gate records the owner and calls `after_complete` after
-  the response is sent (AC-74, AC-75).
+- After a new completed order, the gate records the owner before it sends the response (F13).
+  It calls `after_complete` after the response is sent (AC-74, AC-75).
 
 S7 additions: `POST /catalog/search`, `/catalog/lookup` and `/catalog/product` (catalog/rest.md
 lines 64-66). The gate runs steps 1 to 3 and a signature check only if the request has
@@ -40,7 +40,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+import sqlite3
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -53,6 +55,7 @@ from ucp_core.schema_registry import SchemaRegistry
 from . import errors, events, store
 from .platform_profiles import ProfileProblem, Resolver
 
+log = logging.getLogger("business.gate")
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
@@ -176,9 +179,12 @@ class Gate:
         if replay and row["status"] is not None and row["status"] < 300:
             row["replayed"] = True  # span attribute ucp.idempotency.replayed=true (AC-42)
         if is_complete or pending_get:
+            # The owner is saved before the response, so an immediate Get Order is authorized (F13).
+            new_order = not replay and await self._record_owner(buffered, headers)
             data = await self._send_complete(buffered, send, row, show_in_progress=pending_get, m=m)
             events.write(row)
-            await self._after_complete(data, headers, replay)
+            if new_order and data is not None and self.cfg.after_complete is not None:
+                await self.cfg.after_complete(data)
             return
         events.write(row)
 
@@ -251,30 +257,33 @@ class Gate:
             return None
         return data if isinstance(data, dict) else None
 
-    async def _after_complete(
-        self, data: dict[str, Any] | None, headers: dict[str, str], replay: bool
-    ) -> None:
-        if not data or replay or data.get("status") != "completed":
-            return
+    async def _record_owner(self, buffered: list[Message], headers: dict[str, str]) -> bool:
+        """Save the platform that made the order. Return True if this is a new order."""
+        try:
+            data = json.loads(b"".join(x.get("body", b"") for x in buffered))
+        except ValueError:
+            return False
+        if not isinstance(data, dict) or data.get("status") != "completed":
+            return False
         order_id = (data.get("order") or {}).get("id")
         pm = PROFILE_RE.search(headers.get("ucp-agent", ""))
         if not order_id or not pm:
-            return
+            return False
+        db = self.cfg.transactions_db
         # S6 (G8). The store calls are sync SQLite calls. They run in a thread. On the event loop
         # a write wait blocked the loop while the next request of the client held the write lock
         # of the shared session: a deadlock until the 1 s busy timeout, then HTTP 502 at the proxy.
-        owner = await asyncio.to_thread(store.order_owner, self.cfg.transactions_db, str(order_id))
-        if owner is not None:
-            return  # a second Complete gave the same order: no second event
-        await asyncio.to_thread(
-            store.set_order_owner,
-            self.cfg.transactions_db,
-            str(order_id),
-            pm.group(1),
-            str(data.get("id")),
-        )
-        if self.cfg.after_complete is not None:
-            await self.cfg.after_complete(data)
+        try:
+            if await asyncio.to_thread(store.order_owner, db, str(order_id)) is not None:
+                return False  # a second Complete gave the same order: no second event
+            await asyncio.to_thread(
+                store.set_order_owner, db, str(order_id), pm.group(1), str(data.get("id"))
+            )
+        except sqlite3.Error as e:
+            # The buyer has paid. The platform must get the response. Get Order then gives
+            # `unauthorized` for this order (fail closed).
+            log.error("order owner not saved: %s", type(e).__name__)
+        return True
 
     def _check_instruments(
         self, body: bytes, row: dict[str, Any], headers: dict[str, str]
