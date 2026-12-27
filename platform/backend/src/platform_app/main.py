@@ -38,7 +38,7 @@ from . import checkout_view, discovery, webhooks
 from .catalog_client import CapabilityNotActive, CatalogClient
 from .checkout_client import CheckoutClient, Result
 from . import audit
-from .pay import approval, payment_request, policy, totals_check
+from .pay import approval, payment_request, policy, summary, totals_check
 from .pay.instrument import InstrumentError, from_payment_data
 from .pay.money import display
 from .pay.redact import MASK, redact
@@ -376,6 +376,9 @@ def _review(checkout_id: str) -> dict[str, Any]:
     review["currency"] = currency
     review["continue_url"] = c.get("continue_url")
     review["links"] = c.get("links") or []
+    review["buyer"] = summary.buyer(c)
+    review["deliveries"] = summary.deliveries(c, lambda amount: _fmt(amount, currency) or "")
+    review["messages"] = v["messages"]
     review["line_items"] = [
         {
             "id": li.get("id"),

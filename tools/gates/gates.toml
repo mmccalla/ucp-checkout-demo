@@ -32,7 +32,7 @@ S6 = [
 ]
 S7 = [
     "tests/test_s0.py", "tests/s1/unit", "tests/s2/unit", "tests/s3/unit", "tests/s4/unit",
-    "tests/s5/unit", "tests/s6/unit", "tests/s7/unit",
+    "tests/s5/unit", "tests/s6/unit", "tests/s7/unit", "tests/integrity",
 ]
 
 [pytest_paths.G4]
