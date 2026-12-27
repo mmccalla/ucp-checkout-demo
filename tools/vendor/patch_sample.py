@@ -464,28 +464,46 @@ sub(
         "Fulfillment address and option must be selected before completion."
       )
 """,
-    """    # UCP demo patch P15 (spec T-105): check the fulfillment and the stock
-    # BEFORE the charge, so an invalid checkout gets no PSP call.
-    if not self._has_fulfillment_selection(checkout):
-      raise InvalidRequestError(
-        "Fulfillment address and option must be selected before completion."
+    """    # UCP demo patch P18 (F03): only a ready checkout can be completed. The
+    # status covers each open error message, not only the fulfillment.
+    if checkout.status != CheckoutStatus.READY_FOR_COMPLETE:
+      if not checkout.messages:
+        checkout.messages = [
+          MessageError(
+            type="error",
+            code="missing_fulfillment_info",
+            path="$.fulfillment",
+            content="Select a delivery address and a delivery option.",
+            severity="recoverable",
+          )
+        ]
+      return await self._answer_without_order(
+        checkout, idempotency_key, request_hash
       )
-    for line in checkout.line_items:
-      qty_avail = await db.get_inventory(self.transactions_session, line.item.id)
-      if qty_avail is not None and qty_avail < line.quantity:
-        raise OutOfStockError(
-          f"Item {line.item.id} is out of stock", status_code=409
+""",
+)
+# P19 (F01): the charge is the last step before the order, after the product and the stock checks.
+# The rollback gives the reserved stock back after a decline.
+sub(
+    "services/checkout_service.py",
+    """          raise InvalidRequestError(f"Product {product_id} not found")
+
+      checkout.status = CheckoutStatus.COMPLETED
+""",
+    """          raise InvalidRequestError(f"Product {product_id} not found")
+
+      # UCP demo patch P15 (spec T-105) and P19 (F01): charge last. A payment
+      # failure gives the stock back and returns the checkout with a
+      # payment_failed message. The result is stored for the key.
+      try:
+        await self._process_payment(payment, checkout)
+      except PaymentFailedError as e:
+        await self.transactions_session.rollback()
+        return await self._payment_failed(
+          checkout, idempotency_key, request_hash, e
         )
 
-    # Process Payment
-    # UCP demo patch P15 (spec T-105): a payment failure returns the checkout
-    # with a payment_failed message, and the result is stored for the key.
-    try:
-      await self._process_payment(payment, checkout)
-    except PaymentFailedError as e:
-      return await self._payment_failed(
-        checkout, idempotency_key, request_hash, e
-      )
+      checkout.status = CheckoutStatus.COMPLETED
 """,
 )
 sub(
@@ -522,6 +540,14 @@ sub(
       )
     ]
     checkout.order = None
+    return await self._answer_without_order(
+      checkout, idempotency_key, request_hash
+    )
+
+  async def _answer_without_order(
+    self, checkout: Checkout, idempotency_key: str, request_hash: str
+  ) -> Checkout:
+    """UCP demo patch P18: HTTP 200 with the checkout, stored for the key."""
     response_body = checkout.model_dump(
       mode="json", by_alias=True, exclude_none=True
     )
@@ -850,6 +876,27 @@ for _rel, _dots, _comment in [
             "\nimport httpx2  # UCP demo patch P17: httpx2 replaces httpx\n",
         )
 sub("pyproject.toml", '"httpx>=0.26.0"', '"httpx2>=2.16.0"', 2)
+
+# ---------------------------------------------------------------- P20 (F04)
+# P20: an option that the business did not offer had no price, so the delivery was free. Upstream
+# has the same correction (samples PR 272).
+sub(
+    "services/checkout_service.py",
+    """                (o for o in group.options if o.id == group.selected_option_id),
+                None,
+              )
+              if selected_opt:
+""",
+    """                (o for o in group.options if o.id == group.selected_option_id),
+                None,
+              )
+              if not selected_opt:  # UCP demo patch P20 (F04)
+                raise InvalidRequestError(
+                  "The selected delivery option is not offered."
+                )
+              if selected_opt:
+""",
+)
 
 print("patches applied")
 
