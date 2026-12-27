@@ -127,7 +127,7 @@ On the test computer, 466 tests passed in about 56 seconds. Without `UCP_SCHEMA_
 These items are necessary for the gates:
 
 - A clean and committed working tree.
-- The demo services. The gates start them.
+- The demo services, in operation (`tools/run_local.sh start`). Gates G3 and G4 fail with "connection refused" if the services do not operate.
 - Jaeger, in operation (see the next section). Gate G4 stops with 6 errors if Jaeger does not operate.
 - The value of `UCP_SCHEMA_BIN`.
 
