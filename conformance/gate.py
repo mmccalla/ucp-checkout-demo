@@ -171,6 +171,20 @@ def ensure_suite(pin: Pin, suite_dir: pathlib.Path) -> None:
         raise RuntimeError(f"suite HEAD {head} is not the pin {pin.commit}")
 
 
+def ensure_suite_env(venv: pathlib.Path) -> pathlib.Path:
+    """Install the locked packages of the suite (`conformance/uv.lock`) and return its Python.
+
+    The suite needs `httpx`. The demo does not have it (ADR 0017), so the two environments are
+    separate. This runs before `unshare`, because the private namespace has no network.
+    """
+    subprocess.run(
+        ["uv", "sync", "--locked", "--project", str(HERE)],
+        env=dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv)),
+        check=True,
+    )
+    return venv / "bin" / "python"
+
+
 def unshare_problem() -> str | None:
     """Return the reason why a private network namespace is not available, or None.
 
@@ -227,7 +241,9 @@ def _wait_ready(url: str, seconds: float) -> bool:
     return False
 
 
-def run_inner(pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path) -> int:
+def run_inner(
+    pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path, suite_python: pathlib.Path
+) -> int:
     """Run in the namespace: start the Business, run the suite, stop the Business."""
     report_dir.mkdir(parents=True, exist_ok=True)
     interfaces = netns_interfaces()
@@ -305,7 +321,7 @@ def run_inner(pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path) -> in
         )
         junit = report_dir / "junit.xml"
         cmd = [
-            sys.executable,
+            str(suite_python),
             "-m",
             "pytest",
             "-c",
@@ -359,13 +375,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--report-dir", default=str(ROOT / ".run" / "g5"))
     ap.add_argument("--suite-dir", default=str(ROOT / ".run" / "conformance-suite"))
+    ap.add_argument("--suite-venv", default=str(ROOT / ".run" / "conformance-venv"))
     ap.add_argument("--inner", action="store_true", help="internal: run in the namespace")
     a = ap.parse_args()
     pin = read_pin(HERE / "PIN")
     report_dir = pathlib.Path(a.report_dir).resolve()
     suite_dir = pathlib.Path(a.suite_dir).resolve()
+    suite_venv = pathlib.Path(a.suite_venv).resolve()
     if a.inner:
-        return run_inner(pin, suite_dir, report_dir)
+        return run_inner(pin, suite_dir, report_dir, suite_venv / "bin" / "python")
     problem = unshare_problem()
     if problem:
         print(
@@ -375,8 +393,10 @@ def main() -> int:
         )
         return 2
     ensure_suite(pin, suite_dir)
+    ensure_suite_env(suite_venv)
     me = [sys.executable, str(pathlib.Path(__file__).resolve()), "--inner",
-          f"--report-dir={report_dir}", f"--suite-dir={suite_dir}"]  # fmt: skip
+          f"--report-dir={report_dir}", f"--suite-dir={suite_dir}",
+          f"--suite-venv={suite_venv}"]  # fmt: skip
     script = "ip link set lo up && exec " + " ".join(f"'{c}'" for c in me)
     env = dict(os.environ, G5_OUTER_NETNS=os.readlink("/proc/self/ns/net"))
     return subprocess.run(
