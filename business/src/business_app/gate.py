@@ -341,8 +341,7 @@ class Gate:
                 store.set_order_owner, db, str(order_id), _platform(headers), str(data.get("id"))
             )
         except sqlite3.Error as e:
-            # The buyer has paid. The platform must get the response. Get Order then gives
-            # `unauthorized` for this order (fail closed).
+            # The buyer has paid. The platform must get the response.
             log.error("order owner not saved: %s", type(e).__name__)
         return True
 
@@ -513,9 +512,13 @@ class Gate:
         if method != "GET":
             return None  # the route answers 405
         order_id = m.group("id")
-        owner = store.order_owner(self.cfg.transactions_db, order_id)
-        if owner is None and not store.order_exists(self.cfg.transactions_db, order_id):
+        db = self.cfg.transactions_db
+        checkout_id = store.order_checkout(db, order_id)
+        if checkout_id is None:
             return None  # the route gives not_found
+        # The owner of the checkout owns the order. This owner exists before the order, so the
+        # first webhook of the order can cause a Get Order (F13).
+        owner = store.checkout_owner(db, checkout_id)
         if owner != _platform(headers):
             return errors.error_response(
                 [

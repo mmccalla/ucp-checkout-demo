@@ -175,6 +175,16 @@ The limits come from https://developers.google.com/merchant/ucp/guides/overview/
 The check M-01 needs a person with a Google Account. It is not part of the automatic gates.
 This repository has no written procedure for it. A person opens the checkout page and runs the Google Pay TEST sheet by hand.
 
+## Known limits
+
+- There is no void and no automatic payment recovery (ADR 0018). If the Business stops after an approval and the total then changes, a person must correct the payment.
+- The database write lock is held during the call to the mock provider (ADR 0018). A live shop must not do this.
+- The responses list all capabilities of the Business. They do not show only the common capabilities of the two profiles.
+- The Platform shows an invalid Complete signature in the inspector, but it accepts the order.
+- The Platform keeps the order ownership for webhooks in memory. After a restart of the Platform, it refuses the webhooks of old orders.
+- A slow profile fetch stops all other requests of the Business during the fetch.
+- The Business sends no `expires_at` and no `continue_url`.
+
 ## Folders
 
 | Folder | Content |

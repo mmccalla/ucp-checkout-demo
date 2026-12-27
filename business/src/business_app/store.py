@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import pathlib
 import sqlite3
@@ -211,11 +212,11 @@ def checkout_owner(transactions: str, checkout_id: str) -> str | None:
         con.close()
 
 
-def order_exists(transactions: str, order_id: str) -> bool:
+def order_checkout(transactions: str, order_id: str) -> str | None:
+    """The checkout id of an order. The sample saves it together with the order."""
     con = _connect(transactions)
     try:
-        return con.execute("SELECT 1 FROM orders WHERE id = ?", (order_id,)).fetchone() is not None
-    except sqlite3.Error:
-        return False
+        row = con.execute("SELECT data FROM orders WHERE id = ?", (order_id,)).fetchone()
+        return None if row is None else str(json.loads(row[0]).get("checkout_id"))
     finally:
         con.close()

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
+import httpx2
 import pytest
 from business_app import store
+from business_app.gate import ORDER, Gate
 
+from tests.integrity.helpers import second_platform
 from tests.s2.conftest import Pair
 from tests.s4.conftest import complete_body, handler_id, ready
 
@@ -54,3 +58,32 @@ def test_a_failed_owner_write_does_not_hide_the_completed_order(
     c = ready(pair)
     done = pair.client.complete(c["id"], complete_body(handler_id(c)))
     assert done.status == 200 and done.body["status"] == "completed"
+    # The owner of the order is the owner of its checkout, so Get Order still works.
+    assert pair.client.get_order(done.body["order"]["id"]).body["id"] == done.body["order"]["id"]
+
+
+def test_the_order_can_be_read_when_its_first_webhook_arrives(pair: Pair) -> None:
+    # The webhook leaves before the Complete response.
+    answers: list[Any] = []
+
+    def on_webhook(request: httpx2.Request) -> httpx2.Response:
+        order_id = json.loads(request.content)["id"]
+        if not answers:
+            match = ORDER.match(f"/orders/{order_id}")
+            assert match is not None
+            answers.append(gate._order_access(match, headers, "GET"))
+        return httpx2.Response(200)
+
+    gate = Gate(pair.app, pair.app.state.gate)
+    headers = {"ucp-agent": f'profile="{pair.client.profile_url}"'}
+    pair.webhook_target["fn"] = on_webhook
+    c = ready(pair)
+    pair.client.complete(c["id"], complete_body(handler_id(c)))
+    assert answers == [None]  # None: the gate permits the request
+
+
+def test_a_second_platform_cannot_read_the_order(pair: Pair) -> None:
+    c = ready(pair)
+    done = pair.client.complete(c["id"], complete_body(handler_id(c)))
+    r = second_platform(pair).get_order(done.body["order"]["id"])
+    assert r.body["messages"][0]["code"] == "unauthorized"
