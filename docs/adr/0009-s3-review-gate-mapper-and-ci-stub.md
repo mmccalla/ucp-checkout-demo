@@ -15,7 +15,7 @@ Slice S3 (04-build-plan.md) adds the review screen, the approval gate DM-06, the
    - The Business profile URL is not on the allowlist. The default allowlist is the demo Business. The env var `PLATFORM_ALLOWLIST` replaces it.
    - The currency is not GBP.
    - The total is more than GBP 50.00 (per payment).
-   - The spend today plus the total is more than GBP 100.00 (per day). The ledger is a JSONL file (`PLATFORM_SPEND_FILE`). Only a `completed` order adds to it.
+   - The spend today plus the total is more than GBP 100.00 (per day). The ledger is a JSONL file (`PLATFORM_SPEND_FILE`). Only a `completed` order adds to it. ADR 0022 changes this ledger.
    When the gate stops, the page shows the reason and no Google Pay button.
 2. Approval hash (AC-22). The hash is SHA-256 over `id`, Business, `currency`, `line_items`, `totals` and `handler_id`. The pay step does a fresh Get Checkout. If the hash changed, the Platform discards the token, sends no Complete and shows a new review screen. One approval permits one Complete. A second request while Complete is in flight gets HTTP 409 (AC-51).
 3. Mapper (AC-21, AC-27, AC-36, AC-110). The Platform validates the handler config, then maps snake_case to camelCase (02-design.md section 8.3). `environment` goes to `PaymentsClient`. Tokenization parameters are copied without change. `merchantOrigin` and `authJwt` are not sent. `transactionInfo` has `totalPriceStatus` `FINAL`, `checkoutOption` `COMPLETE_IMMEDIATE_PURCHASE` and `countryCode` `GB`. The rule "COMPLETE_IMMEDIATE_PURCHASE works only with FINAL" and the `totalPrice` format come from https://developers.google.com/pay/api/web/reference/request-objects.

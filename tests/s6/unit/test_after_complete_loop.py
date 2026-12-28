@@ -1,4 +1,4 @@
-"""S6 (G8): `Gate._after_complete` must not block the event loop on a SQLite write wait.
+"""S6 (G8): `Gate._record_owner` must not block the event loop on a SQLite write wait.
 
 Fault found by G8: the sync `set_order_owner` waited for the write lock on the event loop.
 The next request of the client held that lock in the shared session, and it could not
@@ -9,6 +9,7 @@ exception after the response, a closed connection and HTTP 502 at the proxy.
 from __future__ import annotations
 
 import asyncio
+import json
 import pathlib
 import sqlite3
 import threading
@@ -42,7 +43,7 @@ def _gate(db: str) -> gate_mod.Gate:
     return gate_mod.Gate(None, cfg)  # type: ignore[arg-type]
 
 
-def test_after_complete_does_not_block_the_loop(tmp_path: pathlib.Path) -> None:
+def test_record_owner_does_not_block_the_loop(tmp_path: pathlib.Path) -> None:
     db = _db(tmp_path)
     holder = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
     holder.execute("BEGIN IMMEDIATE")  # the write lock of another request
@@ -62,7 +63,8 @@ def test_after_complete_does_not_block_the_loop(tmp_path: pathlib.Path) -> None:
     async def run() -> None:
         data = {"id": "chk1", "status": "completed", "order": {"id": "ord1"}}
         t = asyncio.create_task(ticker())
-        await _gate(db)._after_complete(data, {"ucp-agent": AGENT}, False)
+        buffered: list[Any] = [{"type": "http.response.body", "body": json.dumps(data).encode()}]
+        assert await _gate(db)._record_owner(buffered, {"ucp-agent": AGENT})
         await t
 
     asyncio.run(run())

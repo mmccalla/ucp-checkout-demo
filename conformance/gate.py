@@ -171,6 +171,20 @@ def ensure_suite(pin: Pin, suite_dir: pathlib.Path) -> None:
         raise RuntimeError(f"suite HEAD {head} is not the pin {pin.commit}")
 
 
+def ensure_suite_env(venv: pathlib.Path) -> pathlib.Path:
+    """Install the locked packages of the suite (`conformance/uv.lock`) and return its Python.
+
+    The suite needs `httpx`. The demo does not have it (ADR 0017), so the two environments are
+    separate. This runs before `unshare`, because the private namespace has no network.
+    """
+    subprocess.run(
+        ["uv", "sync", "--locked", "--project", str(HERE)],
+        env=dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv)),
+        check=True,
+    )
+    return venv / "bin" / "python"
+
+
 def unshare_problem() -> str | None:
     """Return the reason why a private network namespace is not available, or None.
 
@@ -227,7 +241,38 @@ def _wait_ready(url: str, seconds: float) -> bool:
     return False
 
 
-def run_inner(pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path) -> int:
+def business_env(data: pathlib.Path, secret: str) -> dict[str, str]:
+    """The environment of the Business in G5. The caller has checked the namespace."""
+    env = dict(os.environ)
+    env.update(
+        MODE="ci",
+        BUSINESS_DATA_DIR=str(data),
+        BUSINESS_REQUIRE_SIGNATURES="false",  # T-04: off only in G5
+        BUSINESS_ORIGIN=f"http://127.0.0.1:{PORT}",
+        # T-114 option (a): the one http suite profile URL. The Business checks again that it
+        # runs in a namespace with only `lo`. If not, the seam is off.
+        BUSINESS_CI_SUITE_PROFILE_HTTP="1",
+        BUSINESS_CI_SUITE_PROFILE_PORT=str(SUITE_AGENT_PORT),
+        BUSINESS_CI_SUITE_WEBHOOK_HTTP="1",  # T-115: the one suite webhook URL
+        BUSINESS_CI_SUITE_WEBHOOK_PORT=str(SUITE_WEBHOOK_PORT),
+        # The `UCP-Agent` of a webhook must be an HTTPS URL (signatures.md 622 to 625). Inside
+        # the namespace the Business serves plain http, so the demo profile URL is given.
+        BUSINESS_WEBHOOK_PROFILE_URL="https://localhost:9443/.well-known/ucp",
+        BUSINESS_CI_NETNS="1",  # set only after `loopback_problems` was empty
+        SIMULATION_SECRET=secret,
+        UCP_TRACING="0",
+        # A simulated event of one test must not reach the webhook receiver of the next test.
+        # The suite starts its own events with `/testing/simulate-shipping`.
+        BUSINESS_SIMULATE_ORDER_EVENTS="false",
+        PYTHONPATH=os.pathsep.join([str(ROOT / "business" / "src"), str(ROOT / "libs")]),
+    )
+    env.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+    return env
+
+
+def run_inner(
+    pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path, suite_python: pathlib.Path
+) -> int:
     """Run in the namespace: start the Business, run the suite, stop the Business."""
     report_dir.mkdir(parents=True, exist_ok=True)
     interfaces = netns_interfaces()
@@ -262,27 +307,7 @@ def run_inner(pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path) -> in
         check=True,
         capture_output=True,
     )
-    env = dict(os.environ)
-    env.update(
-        MODE="ci",
-        BUSINESS_DATA_DIR=str(data),
-        BUSINESS_REQUIRE_SIGNATURES="false",  # T-04: off only in G5
-        BUSINESS_ORIGIN=f"http://127.0.0.1:{PORT}",
-        # T-114 option (a): the one http suite profile URL. The Business checks again that it
-        # runs in a namespace with only `lo`. If not, the seam is off.
-        BUSINESS_CI_SUITE_PROFILE_HTTP="1",
-        BUSINESS_CI_SUITE_PROFILE_PORT=str(SUITE_AGENT_PORT),
-        BUSINESS_CI_SUITE_WEBHOOK_HTTP="1",  # T-115: the one suite webhook URL
-        BUSINESS_CI_SUITE_WEBHOOK_PORT=str(SUITE_WEBHOOK_PORT),
-        # The `UCP-Agent` of a webhook must be an HTTPS URL (signatures.md 622 to 625). Inside
-        # the namespace the Business serves plain http, so the demo profile URL is given.
-        BUSINESS_WEBHOOK_PROFILE_URL="https://localhost:9443/.well-known/ucp",
-        BUSINESS_CI_NETNS="1",  # set only after `loopback_problems` was empty (above)
-        SIMULATION_SECRET=secret,
-        UCP_TRACING="0",
-        PYTHONPATH=os.pathsep.join([str(ROOT / "business" / "src"), str(ROOT / "libs")]),
-    )
-    env.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+    env = business_env(data, secret)
     log = (report_dir / "business.log").open("w")
     biz = subprocess.Popen(
         [
@@ -305,7 +330,7 @@ def run_inner(pin: Pin, suite_dir: pathlib.Path, report_dir: pathlib.Path) -> in
         )
         junit = report_dir / "junit.xml"
         cmd = [
-            sys.executable,
+            str(suite_python),
             "-m",
             "pytest",
             "-c",
@@ -359,13 +384,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--report-dir", default=str(ROOT / ".run" / "g5"))
     ap.add_argument("--suite-dir", default=str(ROOT / ".run" / "conformance-suite"))
+    ap.add_argument("--suite-venv", default=str(ROOT / ".run" / "conformance-venv"))
     ap.add_argument("--inner", action="store_true", help="internal: run in the namespace")
     a = ap.parse_args()
     pin = read_pin(HERE / "PIN")
     report_dir = pathlib.Path(a.report_dir).resolve()
     suite_dir = pathlib.Path(a.suite_dir).resolve()
+    suite_venv = pathlib.Path(a.suite_venv).resolve()
     if a.inner:
-        return run_inner(pin, suite_dir, report_dir)
+        return run_inner(pin, suite_dir, report_dir, suite_venv / "bin" / "python")
     problem = unshare_problem()
     if problem:
         print(
@@ -375,8 +402,10 @@ def main() -> int:
         )
         return 2
     ensure_suite(pin, suite_dir)
+    ensure_suite_env(suite_venv)
     me = [sys.executable, str(pathlib.Path(__file__).resolve()), "--inner",
-          f"--report-dir={report_dir}", f"--suite-dir={suite_dir}"]  # fmt: skip
+          f"--report-dir={report_dir}", f"--suite-dir={suite_dir}",
+          f"--suite-venv={suite_venv}"]  # fmt: skip
     script = "ip link set lo up && exec " + " ".join(f"'{c}'" for c in me)
     env = dict(os.environ, G5_OUTER_NETNS=os.readlink("/proc/self/ns/net"))
     return subprocess.run(

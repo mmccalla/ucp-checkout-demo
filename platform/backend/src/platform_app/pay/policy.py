@@ -2,16 +2,18 @@
 
 - (a) GBP 50.00 for each payment, GBP 100.00 each day, GBP only, one shop, TEST only.
 - The gate is code. The agent part cannot change it (02-design.md section 2, item 3).
-- The ledger counts only payments that the Business completed (status `completed`).
+- The ledger reserves the amount before Complete. It gives the amount back only if the shop
+  answers that there is no order. An unknown result keeps the amount (ADR 0022).
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
-import json
 import os
 import pathlib
-import threading
+import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,39 +43,70 @@ class Reason:
 
 def _ledger_file() -> pathlib.Path:
     return pathlib.Path(
-        os.environ.get("PLATFORM_SPEND_FILE", str(ROOT / ".run" / "platform-spend.jsonl"))
+        os.environ.get("PLATFORM_SPEND_FILE", str(ROOT / ".run" / "platform-spend.sqlite"))
     )
 
 
 class Ledger:
+    """The amounts of today, one row for each checkout (F11, ADR 0022).
+
+    `reserve` compares with the daily limit and saves the amount in one write transaction. Thus
+    payments at the same time cannot pass the limit together.
+    """
+
     def __init__(self, path: pathlib.Path | None = None) -> None:
         self.path = path or _ledger_file()
-        self._lock = threading.Lock()
 
-    def spent_today(self, today: dt.date | None = None) -> int:
-        day = (today or dt.date.today()).isoformat()
-        if not self.path.exists():
-            return 0
-        total = 0
-        for line in self.path.read_text().splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if row.get("date") == day and row.get("currency") == CURRENCY:
-                total += int(row.get("amount", 0))
-        return total
-
-    def add(self, checkout_id: str, amount: int, currency: str) -> None:
-        row = {
-            "date": dt.date.today().isoformat(),
-            "checkout_id": checkout_id,
-            "amount": amount,
-            "currency": currency,
-        }
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._lock, self.path.open("a") as fh:
-            fh.write(json.dumps(row, sort_keys=True) + "\n")
+        con = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS spend (checkout_id TEXT PRIMARY KEY, "
+                "date TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL)"
+            )
+            yield con
+            con.execute("COMMIT")
+        finally:
+            con.close()  # without COMMIT, the change is rolled back
+
+    def spent_today(self, today: dt.date | None = None, exclude: str = "") -> int:
+        """The sum of today, without the checkout `exclude`."""
+        with self._write() as con:
+            return _sum(con, today, exclude)
+
+    def reserve(
+        self, checkout_id: str, amount: int, currency: str, today: dt.date | None = None
+    ) -> bool:
+        """Save the amount if it is in the daily limit. Return False if it is not."""
+        with self._write() as con:
+            if _sum(con, today, checkout_id) + amount > PER_DAY:
+                return False
+            con.execute(
+                "INSERT OR REPLACE INTO spend VALUES (?, ?, ?, ?)",
+                (checkout_id, _day(today), amount, currency),
+            )
+            return True
+
+    def release(self, checkout_id: str) -> None:
+        """Give the amount back. Call this only if the shop made no charge."""
+        with self._write() as con:
+            con.execute("DELETE FROM spend WHERE checkout_id = ?", (checkout_id,))
+
+
+def _day(today: dt.date | None) -> str:
+    return (today or dt.date.today()).isoformat()
+
+
+def _sum(con: sqlite3.Connection, today: dt.date | None, exclude: str) -> int:
+    row = con.execute(
+        "SELECT COALESCE(SUM(amount), 0) FROM spend "
+        "WHERE date = ? AND currency = ? AND checkout_id != ?",
+        (_day(today), CURRENCY, exclude),
+    ).fetchone()
+    return int(row[0])
 
 
 def gate(

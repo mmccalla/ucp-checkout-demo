@@ -949,6 +949,8 @@
     const items = (rv.line_items || []).map((li) => `<tr><td>${esc(li.title)}</td><td class="num">${esc(li.quantity)}</td><td class="num">${esc(li.total)}</td></tr>`).join("");
     const totals = (rv.totals || []).map((t) => `<tr${t.type === "total" ? ' class="grand"' : ""}><th scope="row">${esc(t.label)}</th><td class="num">${esc(t.text)}</td></tr>`).join("");
     const links = (rv.links || []).map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title || linkText(l.type))}</a></li>`).join("");
+    const buyer = rv.buyer || {};
+    const deliveries = (rv.deliveries || []).map((d) => `<p>${d.address.map(esc).join("<br>")}</p><p>${esc(d.option)}${d.price ? ": " + esc(d.price) : ""}</p>`).join("");
     let gate = "";
     if ((rv.totals_problems || []).length) {
       gate = panel("bad", "Totals do not add up", `<p id="totals-mismatch">${esc(S["totals.mismatch"])}</p><ul>${rv.totals_problems.map((p) => `<li>Problem: <code>${esc(p)}</code></li>`).join("")}</ul>` +
@@ -961,18 +963,22 @@
     screen("Review and pay", `
       ${notice ? panel("warn", "The order changed", `<p>${esc(notice)}</p>`) : ""}
       <p>${esc(S["agent.handover"])}</p>
+      <div id="top-messages"></div>
       <h2>Items</h2>
       <table><thead><tr><th scope="col">Item</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Amount</th></tr></thead><tbody>${items}</tbody></table>
       <h2>Totals</h2>
       <table><tbody>${totals}</tbody></table>
       <p>Currency: <span id="currency">${esc(rv.currency)}</span></p>
       ${rv.total_text ? `<p><strong id="total-to-pay">${esc(fmt("review.total", { amount: rv.total_text }))}</strong></p>` : ""}
+      <h2>Buyer</h2><p id="review-buyer">${[buyer.name, buyer.email].filter(Boolean).map(esc).join("<br>")}</p>
+      <h2>Delivery</h2><div id="review-delivery">${deliveries}</div>
       <h2>Shop terms</h2><ul id="links">${links}</ul>
       ${gate}
       <div id="gpay-state"></div>
       <div id="gpay-area" ${rv.ok ? "" : "hidden"}><div id="gpay-container"></div></div>
       <div class="actions"><button type="button" id="cancel-checkout">Cancel checkout</button></div>`);
     on("cancel-checkout", cancelCheckout);
+    placeMessages(rv);
     if (rv.ok && opts && opts.declined && app.paymentsClient) {
       // ST13 to ST07: the same Google Pay button again. A new click gives a new token.
       $("gpay-container").appendChild(app.paymentsClient.createButton({ onClick: onGpayClick, buttonType: "buy", buttonColor: "black", buttonSizeMode: "fill" }));
@@ -1051,6 +1057,7 @@
     pd = null;
     if (r.status === 409) return screen("Payment already sent", panel("info", "No second payment", `<p>${esc((r.data && r.data.content) || "")}</p>`));
     const data = r.data || {};
+    if (data.outcome === "limit") { recordCalls(data); return renderReview(data); } // F11
     if (data.outcome === "changed") { recordCalls(data); return renderReview(data, S["review.changed"]); }
     // M7 (AC-63): the instrument mapping row comes before the Complete row.
     if (data.m7) addMessage({ kind: "mapping", name: "Mapping: M7 card_payment_instrument", phase: "Acquisition", source: "LOCAL STEP", not_ucp: true, request: data.m7.input, response: { body: data.m7.output }, result: "built" });

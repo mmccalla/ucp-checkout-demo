@@ -130,8 +130,9 @@ def test_t105_no_charge_when_fulfillment_is_not_valid(pair: Pair) -> None:
     c = pair.client.create(create_body()).body  # incomplete: no option selected
     hid = handler_id(c)
     r = pair.client.complete(c["id"], complete_body(hid))
-    assert r.status == 400, r.body
-    assert r.body["messages"][0]["code"] == "invalid_request"
+    # D3: HTTP 200 with the checkout and an error message (checkout-rest.md "Business outcomes").
+    assert (r.status, r.body["status"]) == (200, "incomplete"), r.body
+    assert r.body["messages"][0]["code"] == "missing"
     assert pair.psp.attempts == []
     assert pair.client.get(c["id"]).body["status"] != "completed"
 

@@ -240,10 +240,10 @@ def test_ac25_allowlist_currency_env() -> None:
 
 
 def test_ledger(tmp_path: pathlib.Path) -> None:
-    led = policy.Ledger(tmp_path / "spend.jsonl")
+    led = policy.Ledger(tmp_path / "spend.sqlite")
     assert led.spent_today() == 0
-    led.add("a", 2300, "GBP")
-    led.add("b", 1000, "GBP")
+    led.reserve("a", 2300, "GBP")
+    led.reserve("b", 1000, "GBP")
     assert led.spent_today() == 3300
     assert led.spent_today(dt.date(2000, 1, 1)) == 0
 

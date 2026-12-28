@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import pathlib
 import sqlite3
@@ -68,10 +69,41 @@ def purge_old_keys(transactions: str) -> int:
         cur = con.execute(
             "DELETE FROM idempotency_records WHERE created_at < ?", (cutoff.isoformat(),)
         )
+        con.execute(_CLAIM_SQL)
+        con.execute(
+            "DELETE FROM ucp_demo_idempotency_claim WHERE created_at < ?", (cutoff.isoformat(),)
+        )
         con.commit()
         return cur.rowcount
     except sqlite3.Error:
         return 0
+    finally:
+        con.close()
+
+
+# F09 (signatures.md "Idempotency Key Requirements"): what the first request of a key was. The key
+# here is the scoped key of the gate (platform, operation type and Idempotency-Key).
+_CLAIM_SQL = (
+    "CREATE TABLE IF NOT EXISTS ucp_demo_idempotency_claim (key TEXT PRIMARY KEY, "
+    "path TEXT NOT NULL, body_sha256 TEXT NOT NULL, created_at TEXT NOT NULL)"
+)
+
+
+def claim_key(transactions: str, key: str, path: str, body_sha256: str) -> bool:
+    """Bind the key to this request. Return False if the key is bound to a different request."""
+    now = datetime.datetime.now(datetime.UTC).isoformat()
+    con = _connect(transactions)
+    try:
+        con.execute(_CLAIM_SQL)
+        con.execute(
+            "INSERT OR IGNORE INTO ucp_demo_idempotency_claim VALUES (?, ?, ?, ?)",
+            (key, path, body_sha256, now),
+        )
+        con.commit()
+        row = con.execute(
+            "SELECT path, body_sha256 FROM ucp_demo_idempotency_claim WHERE key = ?", (key,)
+        ).fetchone()
+        return tuple(row) == (path, body_sha256)
     finally:
         con.close()
 
@@ -147,11 +179,44 @@ def order_owner(transactions: str, order_id: str) -> str | None:
         con.close()
 
 
-def order_exists(transactions: str, order_id: str) -> bool:
+# F05: a platform reads and changes only the checkouts that it made.
+_CHECKOUT_OWNER_SQL = (
+    "CREATE TABLE IF NOT EXISTS ucp_demo_checkout_owner "
+    "(checkout_id TEXT PRIMARY KEY, profile_url TEXT NOT NULL)"
+)
+
+
+def set_checkout_owner(transactions: str, checkout_id: str, profile_url: str) -> None:
+    """Save the owner. A second call for the same checkout does not change it."""
     con = _connect(transactions)
     try:
-        return con.execute("SELECT 1 FROM orders WHERE id = ?", (order_id,)).fetchone() is not None
-    except sqlite3.Error:
-        return False
+        con.execute(_CHECKOUT_OWNER_SQL)
+        con.execute(
+            "INSERT OR IGNORE INTO ucp_demo_checkout_owner VALUES (?, ?)",
+            (checkout_id, profile_url),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def checkout_owner(transactions: str, checkout_id: str) -> str | None:
+    con = _connect(transactions)
+    try:
+        con.execute(_CHECKOUT_OWNER_SQL)
+        row = con.execute(
+            "SELECT profile_url FROM ucp_demo_checkout_owner WHERE checkout_id = ?", (checkout_id,)
+        ).fetchone()
+        return None if row is None else str(row[0])
+    finally:
+        con.close()
+
+
+def order_checkout(transactions: str, order_id: str) -> str | None:
+    """The checkout id of an order. The sample saves it together with the order."""
+    con = _connect(transactions)
+    try:
+        row = con.execute("SELECT data FROM orders WHERE id = ?", (order_id,)).fetchone()
+        return None if row is None else str(json.loads(row[0]).get("checkout_id"))
     finally:
         con.close()

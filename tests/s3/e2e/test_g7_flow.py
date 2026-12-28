@@ -278,7 +278,7 @@ def test_ac24_daily_limit(make_stack: Callable[..., Stack]) -> None:
     s = make_stack()
     from platform_app.pay.policy import Ledger
 
-    Ledger().add("seed", 9000, "GBP")  # GBP 90.00 spent today
+    Ledger().reserve("seed", 9000, "GBP")  # GBP 90.00 spent today
     open_page(s)
     to_review(s)  # GBP 23.00 (spec example: GBP 20.00; any amount above GBP 10.00 applies)
     expect(s.page.locator("#gate-panel")).to_contain_text("daily limit")
@@ -359,6 +359,36 @@ def test_ac22_changed_after_approval(make_stack: Callable[..., Stack]) -> None:
     expect(s.page.locator("#screen-title")).to_have_text("Review and pay")
     assert "complete" not in [c["op"] for c in s.hook.calls]
     expect(s.page.locator("#buyer-view")).to_contain_text("Demo T-shirt (changed)")
+
+
+def test_f07_review_shows_the_delivery_and_a_new_address_needs_a_new_approval(
+    make_stack: Callable[..., Stack],
+) -> None:
+    s = make_stack()
+    open_page(s)
+    to_review(s)
+    delivery = s.page.locator("#review-delivery")
+    expect(s.page.locator("#review-buyer")).to_contain_text("Ada Lovelace")
+    expect(s.page.locator("#review-buyer")).to_contain_text("buyer@example.com")
+    expect(delivery).to_contain_text("Standard delivery (UK): £3.00")
+    expect(delivery).not_to_contain_text("9 Other Road")
+
+    def changed(req: Any, body: dict[str, Any]) -> dict[str, Any]:
+        for d in body["fulfillment"]["methods"][0]["destinations"]:
+            d["street_address"] = "9 Other Road"
+        body["messages"] = [{"type": "warning", "code": "x", "content": "A shop warning."}]
+        return body
+
+    s.hook.mutate["get"] = changed
+    s.page.locator(".gpay-stub-button").click()
+    expect(s.page.locator("#buyer-view")).to_contain_text(
+        "The order changed after your approval. Review the new order."
+    )
+    expect(s.page.locator("#review-delivery")).to_contain_text("9 Other Road")
+    expect(s.page.locator("#top-messages")).to_contain_text("A shop warning.")
+    assert "complete" not in [c["op"] for c in s.hook.calls]
+    s.page.locator(".gpay-stub-button").click()  # the buyer approves the new order
+    expect(s.page.locator("#screen-title")).to_have_text("Order confirmed", timeout=10000)
 
 
 def test_ac51_no_second_complete(make_stack: Callable[..., Stack]) -> None:

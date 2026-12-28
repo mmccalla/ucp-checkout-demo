@@ -464,28 +464,46 @@ sub(
         "Fulfillment address and option must be selected before completion."
       )
 """,
-    """    # UCP demo patch P15 (spec T-105): check the fulfillment and the stock
-    # BEFORE the charge, so an invalid checkout gets no PSP call.
-    if not self._has_fulfillment_selection(checkout):
-      raise InvalidRequestError(
-        "Fulfillment address and option must be selected before completion."
+    """    # UCP demo patch P18 (F03): only a ready checkout can be completed. The
+    # status covers each open error message, not only the fulfillment.
+    if checkout.status != CheckoutStatus.READY_FOR_COMPLETE:
+      if not checkout.messages:
+        checkout.messages = [
+          MessageError(
+            type="error",
+            code="missing",
+            path="$.fulfillment",
+            content="Select a delivery address and a delivery option.",
+            severity="recoverable",
+          )
+        ]
+      return await self._answer_without_order(
+        checkout, idempotency_key, request_hash
       )
-    for line in checkout.line_items:
-      qty_avail = await db.get_inventory(self.transactions_session, line.item.id)
-      if qty_avail is not None and qty_avail < line.quantity:
-        raise OutOfStockError(
-          f"Item {line.item.id} is out of stock", status_code=409
+""",
+)
+# P19 (F01): the charge is the last step before the order, after the product and the stock checks.
+# The rollback gives the reserved stock back after a decline.
+sub(
+    "services/checkout_service.py",
+    """          raise InvalidRequestError(f"Product {product_id} not found")
+
+      checkout.status = CheckoutStatus.COMPLETED
+""",
+    """          raise InvalidRequestError(f"Product {product_id} not found")
+
+      # UCP demo patch P15 (spec T-105) and P19 (F01): charge last. A payment
+      # failure gives the stock back and returns the checkout with a
+      # payment_failed message. The result is stored for the key.
+      try:
+        await self._process_payment(payment, checkout)
+      except PaymentFailedError as e:
+        await self.transactions_session.rollback()
+        return await self._payment_failed(
+          checkout, idempotency_key, request_hash, e
         )
 
-    # Process Payment
-    # UCP demo patch P15 (spec T-105): a payment failure returns the checkout
-    # with a payment_failed message, and the result is stored for the key.
-    try:
-      await self._process_payment(payment, checkout)
-    except PaymentFailedError as e:
-      return await self._payment_failed(
-        checkout, idempotency_key, request_hash, e
-      )
+      checkout.status = CheckoutStatus.COMPLETED
 """,
 )
 sub(
@@ -522,6 +540,14 @@ sub(
       )
     ]
     checkout.order = None
+    return await self._answer_without_order(
+      checkout, idempotency_key, request_hash
+    )
+
+  async def _answer_without_order(
+    self, checkout: Checkout, idempotency_key: str, request_hash: str
+  ) -> Checkout:
+    """UCP demo patch P18: HTTP 200 with the checkout, stored for the key."""
     response_body = checkout.model_dump(
       mode="json", by_alias=True, exclude_none=True
     )
@@ -850,6 +876,84 @@ for _rel, _dots, _comment in [
             "\nimport httpx2  # UCP demo patch P17: httpx2 replaces httpx\n",
         )
 sub("pyproject.toml", '"httpx>=0.26.0"', '"httpx2>=2.16.0"', 2)
+
+# ---------------------------------------------------------------- P20 (F04)
+# P20: an option that the business did not offer had no price, so the delivery was free. Upstream
+# has the same correction (samples PR 272).
+sub(
+    "services/checkout_service.py",
+    """                (o for o in group.options if o.id == group.selected_option_id),
+                None,
+              )
+              if selected_opt:
+""",
+    """                (o for o in group.options if o.id == group.selected_option_id),
+                None,
+              )
+              if not selected_opt:  # UCP demo patch P20 (F04)
+                raise InvalidRequestError(
+                  "The selected delivery option is not offered."
+                )
+              if selected_opt:
+""",
+)
+
+# ---------------------------------------------------------------- P21 (F06)
+# P21: no address book. The sample saved each address under the email address of the buyer. Then
+# it showed these addresses to each platform that sent the same email address.
+sub(
+    "services/checkout_service.py",
+    """      # Fetch customer addresses if buyer is known
+      customer_addresses = []
+      if existing.buyer and existing.buyer.email:
+        customer_addresses = await db.get_customer_addresses(
+          self.transactions_session, existing.buyer.email
+        )
+
+""",
+    "",
+)
+sub(
+    "services/checkout_service.py",
+    """                # Persist addresses for known customers
+                if existing.buyer and existing.buyer.email:
+                  # Save and update ID
+                  saved_id = await db.save_customer_address(
+                    self.transactions_session,
+                    existing.buyer.email,
+                    dest_data,
+                  )
+                  # Adopt the stored key only when the platform supplied no id.
+                  # The row key is internal. Echoing a different id back would
+                  # leave selected_destination_id pointing at no destination,
+                  # which stalls the checkout more quietly than the error this
+                  # change removes.
+                  if not dest_data.get("id"):
+                    dest_data["id"] = saved_id
+
+""",
+    """                # UCP demo patch P21 (F06): no address book. Give an id only.
+                dest_data["id"] = dest_data.get("id") or str(uuid.uuid4())
+""",
+)
+sub(
+    "services/checkout_service.py",
+    """            elif customer_addresses:
+              for addr in customer_addresses:
+                resp_destinations.append(
+                  ShippingDestinationResponse(
+                    id=addr.id,
+                    street_address=addr.street_address,
+                    address_locality=addr.city,
+                    address_region=addr.state,  # Map state to region
+                    postal_code=addr.postal_code,
+                    address_country=addr.country,
+                  )
+                )
+
+""",
+    "\n",
+)
 
 print("patches applied")
 

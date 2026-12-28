@@ -11,6 +11,8 @@ The gate runs for each `/checkout-sessions` request, in this order:
    pinned codes. Enforcement follows `--require_signatures` (default on, patch P3).
 5. `Idempotency-Key` on POST and PUT (T-31, AC-48): HTTP 400 `error_response`.
 6. Idempotency store probe (AC-47): 503 `Retry-After`.
+   The key belongs to one platform and one operation type. The SHA-256 of the raw body must be
+   the same for the same key. Else HTTP 409 (F09, signatures.md "Idempotency Key Requirements").
 7. Body validation against the composed schema (AC-89, AC-94, AC-104): HTTP 400
    `error_response` with code `invalid_request`. Unknown root fields pass and are logged
    (AC-38, T-86).
@@ -23,8 +25,12 @@ S4 additions:
 - Complete response signature (AC-64, signatures.md "REST Response Signing"): with
   enforcement on, the gate signs the Complete response with `@status`. With enforcement off,
   the response is not signed.
-- After a new completed order, the gate records the owner and calls `after_complete` after
-  the response is sent (AC-74, AC-75).
+- After a new completed order, the gate records the owner before it sends the response (F13).
+  It calls `after_complete` after the response is sent (AC-74, AC-75).
+
+Checkout owner (F05, ADR 0019): the gate saves the platform profile URL of each new checkout
+before it sends the Create response. Each later operation of a different platform gets
+`not_found`, the same answer as for an id that does not exist.
 
 S7 additions: `POST /catalog/search`, `/catalog/lookup` and `/catalog/product` (catalog/rest.md
 lines 64-66). The gate runs steps 1 to 3 and a signature check only if the request has
@@ -39,8 +45,11 @@ its `Request-Id` (AC-100). The row has no header value and no body.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import logging
 import re
+import sqlite3
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,8 +60,9 @@ from ucp_core.constants import GPAY_INSTRUMENT_SCHEMA, UCP_VERSION
 from ucp_core.schema_registry import SchemaRegistry
 
 from . import errors, events, store
-from .platform_profiles import ProfileProblem, Resolver
+from .platform_profiles import PROFILE_RE, ProfileProblem, Resolver
 
+log = logging.getLogger("business.gate")
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
@@ -63,7 +73,7 @@ Verifier = Callable[[str, str, str, str, dict[str, str], bytes, list[dict[str, A
 CHECKOUT = re.compile(r"^/checkout-sessions(?:/(?P<id>[^/]+)(?P<rest>/[a-z_]+)?)?$")
 ORDER = re.compile(r"^/orders/(?P<id>[^/]+)$")
 CATALOG = re.compile(r"^/catalog/(?:search|lookup|product)$")  # S7 (rest.md:64-66)
-PROFILE_RE = re.compile(r'profile="([^"]+)"')
+KEY_CODES = {"key_not_found", "signature_invalid"}  # a new key can correct these (F14)
 MOCK_HANDLER_ID = "mock_payment_handler"  # T-93, T-111
 
 
@@ -133,6 +143,7 @@ class Gate:
             events.write(row)
             await early(scope, _replay(body), send)
             return
+        raw_body = body  # the signed bytes, before a change of the card brand
         if m.re is CHECKOUT and m.group("rest") == "/complete" and scope["method"] == "POST":
             fixed = self._check_instruments(body, row, headers)
             if isinstance(fixed, Response):
@@ -142,12 +153,22 @@ class Gate:
                 await fixed(scope, _replay(body), send)
                 return
             body = fixed
-        key = headers.get("idempotency-key")
+        key = _scoped_key(scope["method"], m, headers)
+        if key:
+            conflict = await self._claim_key(key, scope["path"], raw_body)
+            if conflict is not None:
+                row["status"] = conflict.status_code
+                row["code"] = _code_of(conflict)
+                events.write(row)
+                await conflict(scope, _replay(body), send)
+                return
+            scope = {**scope, "headers": _with_key(scope["headers"], key)}
         replay = bool(key) and store.has_key(self.cfg.transactions_db, key or "")
         if key:  # AC-42: the server span says if the key had a stored response
             telemetry.set_attribute("ucp.idempotency.replayed", replay)
         status_box: dict[str, int] = {}
         is_complete = m.re is CHECKOUT and m.group("rest") == "/complete"
+        is_create = m.re is CHECKOUT and m.group("id") is None and scope["method"] == "POST"
         pending_get = (
             m.re is CHECKOUT
             and scope["method"] == "GET"
@@ -166,19 +187,32 @@ class Gate:
                     message["headers"] = list(message["headers"]) + [
                         (b"request-id", rid.encode("latin-1"))
                     ]
-            if is_complete or pending_get:
-                buffered.append(message)  # sent below, after the response signature
+            if is_complete or is_create or pending_get:
+                buffered.append(message)  # sent below, after the owner and the signature
                 return
             await send(message)
 
         await self.app(scope, _replay(body), send_wrapper)
+        if is_create:
+            failed = await self._record_checkout_owner(buffered, headers)
+            if failed is not None:
+                row["status"] = failed.status_code
+                row["code"] = _code_of(failed)
+                events.write(row)
+                await failed(scope, _replay(body), send)
+                return
+            for message in buffered:
+                await send(message)
         row["status"] = status_box.get("status")
         if replay and row["status"] is not None and row["status"] < 300:
             row["replayed"] = True  # span attribute ucp.idempotency.replayed=true (AC-42)
         if is_complete or pending_get:
+            # The owner is saved before the response, so an immediate Get Order is authorized (F13).
+            new_order = not replay and await self._record_owner(buffered, headers)
             data = await self._send_complete(buffered, send, row, show_in_progress=pending_get, m=m)
             events.write(row)
-            await self._after_complete(data, headers, replay)
+            if new_order and data is not None and self.cfg.after_complete is not None:
+                await self.cfg.after_complete(data)
             return
         events.write(row)
 
@@ -251,30 +285,65 @@ class Gate:
             return None
         return data if isinstance(data, dict) else None
 
-    async def _after_complete(
-        self, data: dict[str, Any] | None, headers: dict[str, str], replay: bool
-    ) -> None:
-        if not data or replay or data.get("status") != "completed":
-            return
+    async def _claim_key(self, key: str, path: str, raw_body: bytes) -> Response | None:
+        """F09: the first request of a key sets its path and its body. Fail closed (HTTP 503)."""
+        digest = hashlib.sha256(raw_body).hexdigest()
+        try:
+            same = await asyncio.to_thread(
+                store.claim_key, self.cfg.transactions_db, key, path, digest
+            )
+        except sqlite3.Error as e:
+            log.error("idempotency key not saved: %s", type(e).__name__)
+            return errors.protocol(503, "store_unavailable", "The store is busy.", retry_after=1)
+        if same:
+            return None
+        return errors.protocol(
+            409, "idempotency_conflict", "The Idempotency-Key is used for a different request."
+        )
+
+    async def _record_checkout_owner(
+        self, buffered: list[Message], headers: dict[str, str]
+    ) -> Response | None:
+        """Save the platform that made the checkout. A checkout with no owner is not usable.
+
+        Thus a store error gives HTTP 503. The platform sends the same key again, gets the stored
+        checkout and the owner is saved then.
+        """
+        data = _json_object(buffered)
+        if not data.get("id"):
+            return None  # no checkout was made
+        try:
+            await asyncio.to_thread(
+                store.set_checkout_owner,
+                self.cfg.transactions_db,
+                str(data["id"]),
+                _platform(headers),
+            )
+        except sqlite3.Error as e:
+            log.error("checkout owner not saved: %s", type(e).__name__)
+            return errors.protocol(503, "store_unavailable", "The store is busy.", retry_after=1)
+        return None
+
+    async def _record_owner(self, buffered: list[Message], headers: dict[str, str]) -> bool:
+        """Save the platform that made the order. Return True if this is a new order."""
+        data = _json_object(buffered)
         order_id = (data.get("order") or {}).get("id")
-        pm = PROFILE_RE.search(headers.get("ucp-agent", ""))
-        if not order_id or not pm:
-            return
+        if data.get("status") != "completed" or not order_id:
+            return False
+        db = self.cfg.transactions_db
         # S6 (G8). The store calls are sync SQLite calls. They run in a thread. On the event loop
         # a write wait blocked the loop while the next request of the client held the write lock
         # of the shared session: a deadlock until the 1 s busy timeout, then HTTP 502 at the proxy.
-        owner = await asyncio.to_thread(store.order_owner, self.cfg.transactions_db, str(order_id))
-        if owner is not None:
-            return  # a second Complete gave the same order: no second event
-        await asyncio.to_thread(
-            store.set_order_owner,
-            self.cfg.transactions_db,
-            str(order_id),
-            pm.group(1),
-            str(data.get("id")),
-        )
-        if self.cfg.after_complete is not None:
-            await self.cfg.after_complete(data)
+        try:
+            if await asyncio.to_thread(store.order_owner, db, str(order_id)) is not None:
+                return False  # a second Complete gave the same order: no second event
+            await asyncio.to_thread(
+                store.set_order_owner, db, str(order_id), _platform(headers), str(data.get("id"))
+            )
+        except sqlite3.Error as e:
+            # The buyer has paid. The platform must get the response.
+            log.error("order owner not saved: %s", type(e).__name__)
+        return True
 
     def _check_instruments(
         self, body: bytes, row: dict[str, Any], headers: dict[str, str]
@@ -371,7 +440,17 @@ class Gate:
                 f"Protocol version {version} is not supported. This business supports {UCP_VERSION}.",
             )
         try:
-            row["signature"] = self._verify(scope, headers, body, profile)
+            try:
+                row["signature"] = self._verify(scope, headers, body, profile)
+            except SignatureProblem as e:
+                # F14: the platform can have a new key that is not in the cached profile.
+                fresh = (
+                    cfg.resolver.refresh(headers.get("ucp-agent")) if e.code in KEY_CODES else None
+                )
+                if fresh is None:
+                    raise
+                profile = fresh
+                row["signature"] = self._verify(scope, headers, body, profile)
         except SignatureProblem as e:
             return errors.protocol(e.status, e.code, e.content)
         method = scope["method"]
@@ -383,6 +462,9 @@ class Gate:
             return None  # the route validates the body. No Idempotency-Key. No store probe.
         if m.re is ORDER:
             return self._order_access(m, headers, method)
+        denied = self._checkout_access(m.group("id"), headers) if m.group("id") else None
+        if denied is not None:
+            return denied
         if method in ("POST", "PUT") and not headers.get("idempotency-key"):
             return errors.error_response(
                 [
@@ -411,17 +493,33 @@ class Gate:
                     row["unknown_root_fields"] = unknown
         return None
 
+    def _checkout_access(self, checkout_id: str, headers: dict[str, str]) -> Response | None:
+        try:
+            owner = store.checkout_owner(self.cfg.transactions_db, checkout_id)
+        except sqlite3.Error:
+            return errors.protocol(
+                503, "store_unavailable", "The checkout store is not available.", retry_after=2
+            )
+        if owner == _platform(headers):
+            return None
+        return errors.error_response(
+            [errors.message("not_found", "Checkout session not found", "unrecoverable")]
+        )
+
     def _order_access(
         self, m: re.Match[str], headers: dict[str, str], method: str
     ) -> Response | None:
         if method != "GET":
             return None  # the route answers 405
         order_id = m.group("id")
-        pm = PROFILE_RE.search(headers.get("ucp-agent", ""))
-        owner = store.order_owner(self.cfg.transactions_db, order_id)
-        if owner is None and not store.order_exists(self.cfg.transactions_db, order_id):
+        db = self.cfg.transactions_db
+        checkout_id = store.order_checkout(db, order_id)
+        if checkout_id is None:
             return None  # the route gives not_found
-        if owner is None or pm is None or pm.group(1) != owner:
+        # The owner of the checkout owns the order. This owner exists before the order, so the
+        # first webhook of the order can cause a Get Order (F13).
+        owner = store.checkout_owner(db, checkout_id)
+        if owner != _platform(headers):
             return errors.error_response(
                 [
                     errors.message(
@@ -461,6 +559,37 @@ class Gate:
             return f"invalid {code} (enforcement off)"
         scope.setdefault("state", {})["ucp_signature_checked"] = True
         return f"verified keyid={kid}"
+
+
+def _scoped_key(method: str, m: re.Match[str], headers: dict[str, str]) -> str | None:
+    """F09: one key space for each platform and each operation type."""
+    key = headers.get("idempotency-key")
+    if not key or m.re is not CHECKOUT or method not in ("POST", "PUT"):
+        return None
+    operation = method + (m.group("rest") or "")
+    scope = json.dumps([_platform(headers), operation, key])
+    return hashlib.sha256(scope.encode()).hexdigest()
+
+
+def _with_key(headers: list[tuple[bytes, bytes]], key: str) -> list[tuple[bytes, bytes]]:
+    """The sample stores its result with the scoped key. The gate has checked the signature."""
+    rest = [(k, v) for k, v in headers if k.lower() != b"idempotency-key"]
+    return [*rest, (b"idempotency-key", key.encode())]
+
+
+def _platform(headers: dict[str, str]) -> str:
+    """The profile URL of the request. The resolver has accepted it, with the same pattern."""
+    pm = PROFILE_RE.search(headers.get("ucp-agent", ""))
+    return pm.group(1) if pm else ""
+
+
+def _json_object(messages: list[Message]) -> dict[str, Any]:
+    """The JSON object of a buffered response, or an empty one."""
+    try:
+        data = json.loads(b"".join(x.get("body", b"") for x in messages))
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _code_of(resp: Response) -> str | None:

@@ -1,7 +1,8 @@
 """Approval hash (AC-22, CTL-4).
 
 The hash covers what the buyer approves on the review screen: the checkout id, the Business
-profile URL, the currency, the line items, the totals and the handler id. A fresh Get before
+profile URL, the currency, the line items, the totals, the buyer, the delivery, the messages of
+the shop, the links to its terms and the handler id (F07, ADR 0020). A fresh Get before
 Complete must give the same hash. If not, the Platform discards the token and shows a new
 review. One approval permits one Complete.
 """
@@ -20,6 +21,10 @@ def approval_hash(checkout: dict[str, Any], business_profile_url: str, handler_i
         "currency": checkout.get("currency"),
         "line_items": checkout.get("line_items"),
         "totals": checkout.get("totals"),
+        "buyer": checkout.get("buyer"),
+        "fulfillment": checkout.get("fulfillment"),
+        "messages": checkout.get("messages") or [],
+        "links": checkout.get("links"),
         "handler_id": handler_id,
     }
     canon = json.dumps(subject, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

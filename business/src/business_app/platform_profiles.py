@@ -6,6 +6,8 @@
   before the connection (overview "Fetching").
 - The profile must validate against `profile.json#/$defs/platform_profile`.
 - The cache keeps a profile for `max-age` seconds, at most 300 s.
+- A platform can change its key in this time. Thus the gate asks for a new copy one time before it
+  refuses a signature (F14). A platform URL gets one such fetch each 30 s at most.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from ucp_core.schema_registry import SchemaRegistry
 
 PROFILE_RE = re.compile(r'(?:^|[;,\s])profile="([^"]+)"')
 MAX_TTL = 300
+REFRESH_INTERVAL = 30.0
 
 Fetcher = Callable[[str], tuple[dict[str, Any], dict[str, str]]]
 
@@ -102,6 +105,7 @@ class Resolver:
     registry: SchemaRegistry
     fetcher: Fetcher = default_fetcher
     cache: dict[str, tuple[float, dict[str, Any]]] = field(default_factory=dict)
+    refreshed: dict[str, float] = field(default_factory=dict)  # URL -> time of the last refresh
     ci_http_port: int | None = None  # MODE=ci only: the suite port of the one http URL (T-114)
     ci_http_guard: Callable[[], bool] = lambda: False  # checked before each use (T-114 clause 2)
 
@@ -113,6 +117,21 @@ class Resolver:
         hit = self.cache.get(url)
         if hit and hit[0] > time.monotonic():
             return hit[1]
+        return self._fetch(url)
+
+    def refresh(self, ucp_agent: str | None) -> dict[str, Any] | None:
+        """Get the profile again. Return None if it is too early or if there is no valid profile."""
+        url, now = profile_url(ucp_agent, self._http_port()), time.monotonic()
+        last = self.refreshed.get(url)
+        if last is not None and now - last < REFRESH_INTERVAL:
+            return None
+        self.refreshed[url] = now
+        try:
+            return self._fetch(url)
+        except ProfileProblem:
+            return None
+
+    def _fetch(self, url: str) -> dict[str, Any]:
         try:
             body, headers = self.fetcher(url)
         except netguard.BlockedAddress as e:
